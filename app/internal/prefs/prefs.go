@@ -13,6 +13,9 @@ const (
 	DefaultWeightBody  = 300 // 正文字重默认 Light
 	DefaultWeightMinor = 500 // 次强调字重默认 Medium
 	DefaultWeightLead  = 700 // 主强调字重默认 Bold
+	MinFontWeight      = 100 // OpenType / CSS Thin
+	MaxFontWeight      = 900 // OpenType / CSS Black
+	FontWeightStep     = 25  // 兼顾 100 标准档位与可变字体微调
 )
 
 // Preferences stores persistent user reading settings.
@@ -28,9 +31,9 @@ type Preferences struct {
 	SerifFont        string `json:"serif_font"`        // "" = Noto Serif default
 	SansFontPath     string `json:"sans_font_path"`    // optional imported local sans font file
 	SerifFontPath    string `json:"serif_font_path"`   // optional imported local serif font file
-	WeightBody       int    `json:"weight_body"`       // custom non-emphasized weight (200..600)
-	WeightMinor      int    `json:"weight_minor"`      // custom secondary emphasis weight (300..700)
-	WeightLead       int    `json:"weight_lead"`       // custom primary emphasis weight (500..900)
+	WeightBody       int    `json:"weight_body"`       // custom non-emphasized weight (100..900)
+	WeightMinor      int    `json:"weight_minor"`      // custom secondary emphasis weight (100..900)
+	WeightLead       int    `json:"weight_lead"`       // custom primary emphasis weight (100..900)
 	Hotkey           string `json:"hotkey"`            // MyGo accelerator
 	HotkeyEnabled    bool   `json:"hotkey_enabled"`    // global selection lookup hotkey
 	RestoreClipboard bool   `json:"restore_clipboard"` // restore previous clipboard after capture
@@ -145,9 +148,15 @@ func (p *Preferences) Clamp() {
 	if p.WeightLead == 0 {
 		p.WeightLead = DefaultWeightLead
 	}
-	p.WeightBody = clampWeight(p.WeightBody, 200, 600)
-	p.WeightMinor = clampWeight(p.WeightMinor, 300, 700)
-	p.WeightLead = clampWeight(p.WeightLead, 400, 900)
+	p.WeightBody = clampWeight(p.WeightBody, MinFontWeight, MaxFontWeight)
+	p.WeightMinor = clampWeight(p.WeightMinor, MinFontWeight, MaxFontWeight)
+	p.WeightLead = clampWeight(p.WeightLead, MinFontWeight, MaxFontWeight)
+	if p.WeightMinor < p.WeightBody {
+		p.WeightMinor = p.WeightBody
+	}
+	if p.WeightLead < p.WeightMinor {
+		p.WeightLead = p.WeightMinor
+	}
 }
 
 func clampWeight(w, lo, hi int) int {

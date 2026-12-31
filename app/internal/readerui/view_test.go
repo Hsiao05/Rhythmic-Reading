@@ -225,6 +225,69 @@ $$\sum_{i=1}^{n} x_i = \frac{n(n+1)}{2}$$
 	saveShot(t, lt, "preview_v5_deepseek_lookup.png")
 }
 
+func TestZeroShiftSidebarAndWeightRange(t *testing.T) {
+	p := prefs.Default()
+	p.Theme = "light"
+	p.Measure = "standard" // ~32 chars
+	app := NewApp(p, Callbacks{})
+	d := doc.ParseMarkdown("# 标题\n\n这是一段用于验证宽屏下左侧侧边栏显隐时文字左基线完全保持不动的测试段落。如果窗口足够宽，文字区域应当纹丝不动。", "")
+	app.SetDocument(d)
+
+	// 1. Wide window (980px): natural text left edge is well past 72px rail -> 0.00px shift!
+	wide := ui.NewTester(app.View, 980, 560)
+	wide.Move(500, 260)
+	wide.Advance(600 * time.Millisecond)
+	wide.Frame()
+	if app.railShown {
+		t.Fatalf("expected rail hidden at rest on wide window")
+	}
+	xHidden := app.textColBounds.X
+	if xHidden < 72 {
+		t.Fatalf("expected wide window text left >= 72, got %.2f", xHidden)
+	}
+
+	wide.Move(18, 220)
+	wide.Advance(600 * time.Millisecond)
+	wide.Frame()
+	if !app.railShown {
+		t.Fatalf("expected rail shown on left hover")
+	}
+	xShown := app.textColBounds.X
+	if xShown != xHidden {
+		t.Fatalf("wide window sidebar shifted text! hidden=%.2f shown=%.2f", xHidden, xShown)
+	}
+
+	// 2. Narrow window (540px): revealing rail pushes text just enough to clear 72px rail!
+	narrow := ui.NewTester(app.View, 540, 440)
+	narrow.Move(300, 220)
+	narrow.Advance(600 * time.Millisecond)
+	narrow.Frame()
+	narrow.Move(18, 220)
+	narrow.Advance(600 * time.Millisecond)
+	narrow.Frame()
+	if app.textColBounds.X < 71.5 {
+		t.Fatalf("narrow window text covered by rail: x=%.2f", app.textColBounds.X)
+	}
+
+	// 3. Full 100..900 weight range, 25-unit precision, monotonic push, and no contrast-0 weight cap
+	app.setWeight("body", 100)
+	app.setWeight("minor", 225)
+	app.setWeight("lead", 900)
+	if app.Prefs.WeightBody != 100 || app.Prefs.WeightMinor != 225 || app.Prefs.WeightLead != 900 {
+		t.Fatalf("unexpected weights: %d/%d/%d", app.Prefs.WeightBody, app.Prefs.WeightMinor, app.Prefs.WeightLead)
+	}
+	app.Prefs.Contrast = 0
+	pal := ResolvePalette(app.Prefs, false)
+	if pal.BodyWeight != 100 || pal.MinorWeight != 225 || pal.LeadWeight != 900 {
+		t.Fatalf("contrast 0 must honor full manual weights, got %d/%d/%d", pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
+	}
+	// Monotonic push: raising body to 650 pushes minor to 650 while keeping lead 900
+	app.setWeight("body", 650)
+	if app.Prefs.WeightBody != 650 || app.Prefs.WeightMinor != 650 || app.Prefs.WeightLead != 900 {
+		t.Fatalf("expected monotonic push 650/650/900, got %d/%d/%d", app.Prefs.WeightBody, app.Prefs.WeightMinor, app.Prefs.WeightLead)
+	}
+}
+
 func saveShot(t *testing.T, tester *ui.Tester, name string) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "..", "tmp")

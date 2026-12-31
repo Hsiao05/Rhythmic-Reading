@@ -218,14 +218,34 @@ func main() {
 		}
 		err := mygo.GlobalShortcut.Register(hk, func() {
 			go func() {
-				// Snapshot exact UIA selection / drag geometry BEFORE stealing focus or copying
+				// Snapshot exact selection geometry (UIA / macOS AX / drag) BEFORE stealing focus
 				geo := platform.CaptureSelectionGeometry()
-				text, htmlStr, _ := platform.CaptureSelectedText(app.Prefs.RestoreClipboard)
-				if strings.TrimSpace(text) == "" && strings.TrimSpace(htmlStr) == "" {
+				res := platform.CaptureSelectedText(app.Prefs.RestoreClipboard)
+				if res.NeedsPermission {
+					if win != nil {
+						msg := res.PermissionPrompt
+						if msg == "" {
+							msg = "请在系统设置中授予「辅助功能」权限以启用全局划词速读"
+						}
+						win.Update(func() { app.SetStatus(msg) })
+						bringMainToFront()
+					}
+					return
+				}
+				if !res.Fresh && runtime.GOOS == "darwin" {
+					if win != nil {
+						win.Update(func() {
+							app.SetStatus("未获取到选中文字（请先划选文本，或检查「系统设置 → 辅助功能」权限）")
+						})
+						bringMainToFront()
+					}
+					return
+				}
+				if strings.TrimSpace(res.Text) == "" && strings.TrimSpace(res.HTML) == "" {
 					bringMainToFront()
 					return
 				}
-				d, err := doc.LoadPasted(text, htmlStr, "")
+				d, err := doc.LoadPasted(res.Text, res.HTML, "")
 				if err != nil || d == nil {
 					return
 				}

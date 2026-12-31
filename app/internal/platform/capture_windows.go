@@ -74,7 +74,7 @@ func sendKeys(inputs []winInput) {
 // CaptureSelectedText triggers Ctrl+C in the currently focused Windows app via SendInput
 // (without CGO), waits briefly for the clipboard to update, and returns the captured text/HTML.
 // If nothing new is selected, it falls back to existing clipboard text.
-func CaptureSelectedText(restoreClipboard bool) (text string, html string, fresh bool) {
+func CaptureSelectedText(restoreClipboard bool) CaptureResult {
 	prevText := mygo.Clipboard.ReadText()
 	seqBefore := clipboardSeq()
 
@@ -102,6 +102,7 @@ func CaptureSelectedText(restoreClipboard bool) (text string, html string, fresh
 	sendKeys(seq)
 
 	// Poll clipboard sequence number for up to 240ms.
+	fresh := false
 	for i := 0; i < 16; i++ {
 		time.Sleep(15 * time.Millisecond)
 		if clipboardSeq() != seqBefore {
@@ -111,17 +112,17 @@ func CaptureSelectedText(restoreClipboard bool) (text string, html string, fresh
 	}
 
 	if fresh {
-		text = mygo.Clipboard.ReadText()
-		html = mygo.Clipboard.ReadHTML()
+		text := mygo.Clipboard.ReadText()
+		html := mygo.Clipboard.ReadHTML()
 		if restoreClipboard && prevText != "" && prevText != text {
 			go func(old string) {
 				time.Sleep(80 * time.Millisecond)
 				mygo.Clipboard.WriteText(old)
 			}(prevText)
 		}
-		return text, html, true
+		return CaptureResult{Text: text, HTML: html, Fresh: true}
 	}
 
 	// Fallback: use whatever is already on the clipboard.
-	return prevText, mygo.Clipboard.ReadHTML(), false
+	return CaptureResult{Text: prevText, HTML: mygo.Clipboard.ReadHTML(), Fresh: false}
 }

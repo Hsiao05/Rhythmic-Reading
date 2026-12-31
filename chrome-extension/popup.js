@@ -45,6 +45,9 @@ function render() {
   $('weightBodyVal').textContent = String(settings.weightBody);
   $('weightMinorVal').textContent = String(settings.weightMinor);
   $('weightLeadVal').textContent = String(settings.weightLead);
+  $('weightBodyRange').value = String(settings.weightBody);
+  $('weightMinorRange').value = String(settings.weightMinor);
+  $('weightLeadRange').value = String(settings.weightLead);
 
   $('monoLinks').checked = settings.monoLinks !== false;
   $('muteCitations').checked = settings.muteCitations !== false;
@@ -60,7 +63,7 @@ async function ensureInjected(tabId) {
     if (resp && resp.ok) return true;
   } catch {}
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, allFrames: true },
     files: ['engine.js', 'content.js']
   });
   return true;
@@ -161,24 +164,34 @@ $('weightReset').addEventListener('click', () => {
   syncPage(true);
 });
 
+function setWeight(key, rawValue) {
+  const snapped = Math.max(100, Math.min(900, Math.round(Number(rawValue) / 25) * 25));
+  settings[key] = snapped;
+  // Keep weights monotonic: body <= minor <= lead
+  if (key === 'weightBody') {
+    if (settings.weightMinor < settings.weightBody) settings.weightMinor = settings.weightBody;
+    if (settings.weightLead < settings.weightMinor) settings.weightLead = settings.weightMinor;
+  } else if (key === 'weightMinor') {
+    if (settings.weightBody > settings.weightMinor) settings.weightBody = settings.weightMinor;
+    if (settings.weightLead < settings.weightMinor) settings.weightLead = settings.weightMinor;
+  } else if (key === 'weightLead') {
+    if (settings.weightMinor > settings.weightLead) settings.weightMinor = settings.weightLead;
+    if (settings.weightBody > settings.weightMinor) settings.weightBody = settings.weightMinor;
+  }
+  syncPage(true);
+}
+
 for (const btn of document.querySelectorAll('.mini-btn')) {
   btn.addEventListener('click', () => {
     const key = btn.dataset.w;
     const delta = Number(btn.dataset.d);
-    const next = Math.max(100, Math.min(900, (Number(settings[key]) || 400) + delta));
-    settings[key] = next;
-    // Keep weights monotonic: body <= minor <= lead
-    if (key === 'weightBody') {
-      if (settings.weightMinor < settings.weightBody) settings.weightMinor = settings.weightBody;
-      if (settings.weightLead < settings.weightMinor) settings.weightLead = settings.weightMinor;
-    } else if (key === 'weightMinor') {
-      if (settings.weightBody > settings.weightMinor) settings.weightBody = settings.weightMinor;
-      if (settings.weightLead < settings.weightMinor) settings.weightLead = settings.weightMinor;
-    } else if (key === 'weightLead') {
-      if (settings.weightMinor > settings.weightLead) settings.weightMinor = settings.weightLead;
-      if (settings.weightBody > settings.weightMinor) settings.weightBody = settings.weightMinor;
-    }
-    syncPage(true);
+    setWeight(key, (Number(settings[key]) || 400) + delta);
+  });
+}
+
+for (const slider of document.querySelectorAll('.w-slider')) {
+  slider.addEventListener('input', () => {
+    setWeight(slider.dataset.w, slider.value);
   });
 }
 

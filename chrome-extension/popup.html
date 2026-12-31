@@ -51,26 +51,29 @@
     <div class="weight-grid">
       <div class="weight-item">
         <span class="w-name">正文</span>
+        <input class="w-slider" id="weightBodyRange" data-w="weightBody" type="range" min="100" max="900" step="25" value="300" />
         <div class="mini-step">
-          <button class="mini-btn" data-w="weightBody" data-d="-50" type="button">−</button>
+          <button class="mini-btn" data-w="weightBody" data-d="-25" type="button">−</button>
           <span class="w-val" id="weightBodyVal">300</span>
-          <button class="mini-btn" data-w="weightBody" data-d="50" type="button">+</button>
+          <button class="mini-btn" data-w="weightBody" data-d="25" type="button">+</button>
         </div>
       </div>
       <div class="weight-item">
         <span class="w-name">过渡</span>
+        <input class="w-slider" id="weightMinorRange" data-w="weightMinor" type="range" min="100" max="900" step="25" value="500" />
         <div class="mini-step">
-          <button class="mini-btn" data-w="weightMinor" data-d="-50" type="button">−</button>
+          <button class="mini-btn" data-w="weightMinor" data-d="-25" type="button">−</button>
           <span class="w-val" id="weightMinorVal">500</span>
-          <button class="mini-btn" data-w="weightMinor" data-d="50" type="button">+</button>
+          <button class="mini-btn" data-w="weightMinor" data-d="25" type="button">+</button>
         </div>
       </div>
       <div class="weight-item">
         <span class="w-name">强调</span>
+        <input class="w-slider" id="weightLeadRange" data-w="weightLead" type="range" min="100" max="900" step="25" value="700" />
         <div class="mini-step">
-          <button class="mini-btn" data-w="weightLead" data-d="-50" type="button">−</button>
+          <button class="mini-btn" data-w="weightLead" data-d="-25" type="button">−</button>
           <span class="w-val" id="weightLeadVal">700</span>
-          <button class="mini-btn" data-w="weightLead" data-d="50" type="button">+</button>
+          <button class="mini-btn" data-w="weightLead" data-d="25" type="button">+</button>
         </div>
       </div>
     </div>

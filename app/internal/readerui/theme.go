@@ -208,18 +208,11 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 		}
 	}
 
-	// Monotonic font-weight scaling anchored to user's configured weights:
-	// Body weight stays consistent across all contrast levels (never jumps up & down!),
-	// while contrast 0 softens lead weight slightly and 1..3 use full user lead weight.
+	// Faithfully honor user-configured monotonic tier weights across all contrast levels
+	// (contrast controls monochrome ink luminance/opacity without silently capping weights).
 	pal.BodyWeight = wBody
-	switch contrast {
-	case 0:
-		pal.MinorWeight = max(wBody, min(wMinor, wBody+100))
-		pal.LeadWeight = max(pal.MinorWeight, min(wLead, wBody+200))
-	default:
-		pal.MinorWeight = max(wBody, wMinor)
-		pal.LeadWeight = max(pal.MinorWeight, wLead)
-	}
+	pal.MinorWeight = max(wBody, wMinor)
+	pal.LeadWeight = max(pal.MinorWeight, wLead)
 
 	if !p.Rapid {
 		pal.Body = pal.Minor

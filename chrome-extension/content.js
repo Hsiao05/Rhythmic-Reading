@@ -3,6 +3,7 @@
   if (window.__RR_CONTENT_LOADED__) return;
   window.__RR_CONTENT_LOADED__ = true;
 
+  const IS_TOP = window === window.top;
   const STYLE_ID = 'rr-inpage-style';
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION',
@@ -11,12 +12,13 @@
     'LINK', 'TEMPLATE', 'DIALOG', 'TIME'
   ]);
   const BLOCK_TAGS = new Set([
-    'P', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'TD', 'TH', 'FIGCAPTION',
-    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'ARTICLE', 'SECTION', 'MAIN', 'SUMMARY'
+    'P', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'TD', 'TH', 'FIGCAPTION', 'CAPTION',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'ARTICLE', 'SECTION', 'MAIN',
+    'SUMMARY', 'ASIDE', 'DETAILS', 'HEADER', 'FOOTER'
   ]);
   const CITATION_RE = /(?:\[(?:\d{1,4}|注\s*\d+|ref\s*\d+)\]|【\d{1,4}】|\(\d{1,3}\)|\[\d{1,3}[-–—]\d{1,3}\])/gi;
 
-  // Strictly monotonic 4-level contrast opacity curves (matches desktop app v0.4/v0.5)
+  // Strictly monotonic 4-level contrast opacity curves (matches desktop app)
   const CONTRAST_OPACITY = [
     { body: 0.90, minor: 0.96 }, // 1/4 柔和
     { body: 0.78, minor: 0.91 }, // 2/4 标准
@@ -37,10 +39,101 @@
       muteCitations: true
     },
     observer: null,
+    shadowRoots: new Set(),
+    shadowObservers: new Map(), // ShadowRoot -> MutationObserver
+    probedHosts: new WeakSet(),
+    shadowProbeTimer: null,
+    shadowProbeQueue: new Set(),
     mutating: false,
     pendingRoots: new Set(),
+    dirtyBlocks: new Set(),
     debounceTimer: null
   };
+
+  function clampWeight(v, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 100 || n > 900) return fallback;
+    return Math.round(n);
+  }
+
+  function buildShadowCSS() {
+    const s = state.settings;
+    let extra = '';
+    if (s.fontMode === 'sans') {
+      extra += `
+        [data-rr-block] {
+          font-family: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif !important;
+        }`;
+    } else if (s.fontMode === 'serif') {
+      extra += `
+        [data-rr-block] {
+          font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif !important;
+        }`;
+    }
+    if (s.monoLinks !== false) {
+      extra += `
+        [data-rr-block] a,
+        [data-rr-block] a:visited,
+        [data-rr-block] a:hover {
+          color: inherit !important;
+          text-decoration: underline !important;
+          text-decoration-color: color-mix(in srgb, currentColor 34%, transparent) !important;
+          text-underline-offset: 0.18em !important;
+          text-decoration-thickness: 1px !important;
+        }`;
+    }
+    if (s.muteCitations !== false) {
+      extra += `
+        .rr-cit,
+        sup.reference,
+        sup.reference a {
+          opacity: 0.42 !important;
+          font-weight: var(--rr-w-body, 300) !important;
+          color: inherit !important;
+          text-decoration: none !important;
+        }
+        li::marker {
+          opacity: 0.44;
+          font-weight: 400;
+        }`;
+    }
+    return `
+      [data-rr-block] strong,
+      [data-rr-block] b {
+        font-weight: inherit !important;
+      }
+      .rr-wrap {
+        font-synthesis-weight: auto;
+      }
+      .rr-body {
+        font-weight: var(--rr-w-body, 300) !important;
+        opacity: var(--rr-op-body, 0.78);
+      }
+      .rr-minor {
+        font-weight: var(--rr-w-minor, 500) !important;
+        opacity: var(--rr-op-minor, 0.91);
+      }
+      .rr-lead {
+        font-weight: var(--rr-w-lead, 700) !important;
+        opacity: 1 !important;
+      }
+      ${extra}
+    `;
+  }
+
+  function ensureShadowStyle(sr) {
+    if (!sr) return;
+    let st = sr.getElementById ? sr.getElementById(STYLE_ID) : sr.querySelector('#' + STYLE_ID);
+    const css = buildShadowCSS();
+    if (!st) {
+      st = document.createElement('style');
+      st.id = STYLE_ID;
+      st.textContent = css;
+      sr.appendChild(st);
+    } else if (st.textContent !== css) {
+      st.textContent = css;
+    }
+  }
 
   function ensureStyle() {
     let style = document.getElementById(STYLE_ID);
@@ -119,12 +212,15 @@
     root.classList.toggle('rr-mute-meta', s.muteCitations !== false);
     root.classList.toggle('rr-font-sans', s.fontMode === 'sans');
     root.classList.toggle('rr-font-serif', s.fontMode === 'serif');
-  }
 
-  function clampWeight(v, fallback) {
-    const n = Number(v);
-    if (!Number.isFinite(n) || n < 100 || n > 900) return fallback;
-    return Math.round(n / 50) * 50;
+    // Sync style sheets in all tracked open ShadowRoots (e.g. Bilibili comments)
+    for (const sr of [...state.shadowRoots]) {
+      if (!sr.host || !sr.host.isConnected) {
+        detachShadowRoot(sr);
+        continue;
+      }
+      ensureShadowStyle(sr);
+    }
   }
 
   function isSkippedElement(el) {
@@ -142,12 +238,17 @@
       el.classList.contains('monaco-editor')
     )) return true;
     const role = el.getAttribute && el.getAttribute('role');
-    if (role === 'textbox' || role === 'combobox' || role === 'button') return true;
+    if (role === 'textbox' || role === 'combobox') return true;
+    if (role === 'button') {
+      // Only skip compact UI buttons, NOT expandable multi-sentence post/comment cards
+      const txt = (el.textContent || '').trim();
+      if (txt.length < 28 && !hasBlockChild(el)) return true;
+    }
     return false;
   }
 
   function isInsideSkipped(node) {
-    let cur = node.nodeType === 1 ? node : node.parentElement;
+    let cur = node && node.nodeType === 1 ? node : node && node.parentElement;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (isSkippedElement(cur)) return true;
       cur = cur.parentElement;
@@ -155,24 +256,99 @@
     return false;
   }
 
+  function isBlockCandidate(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (BLOCK_TAGS.has(el.tagName)) return true;
+    // Custom elements (e.g. <yt-formatted-string>, <bili-rich-text>) without shadowRoot
+    if (el.tagName.includes('-') && !el.shadowRoot) return true;
+    return false;
+  }
+
   function hasBlockChild(el) {
     for (let ch = el.firstElementChild; ch; ch = ch.nextElementSibling) {
-      if (BLOCK_TAGS.has(ch.tagName) && !isSkippedElement(ch)) return true;
+      if ((BLOCK_TAGS.has(ch.tagName) || ch.shadowRoot) && !isSkippedElement(ch)) return true;
     }
     return false;
   }
 
-  // Collect leaf text containers so word segmentation crosses <a>, <strong>, <span> cleanly.
+  function scheduleShadowProbe(hostEl) {
+    if (!hostEl || hostEl.shadowRoot || state.probedHosts.has(hostEl)) return;
+    state.probedHosts.add(hostEl);
+    state.shadowProbeQueue.add(hostEl);
+    if (!state.shadowProbeTimer) {
+      state.shadowProbeTimer = setTimeout(() => {
+        state.shadowProbeTimer = null;
+        if (!state.active) {
+          state.shadowProbeQueue.clear();
+          return;
+        }
+        const hosts = [...state.shadowProbeQueue];
+        state.shadowProbeQueue.clear();
+        for (const h of hosts) {
+          if (h.isConnected && h.shadowRoot) {
+            processTree(h.shadowRoot);
+          }
+        }
+      }, 360);
+    }
+  }
+
+  function detachShadowRoot(sr) {
+    const obs = state.shadowObservers.get(sr);
+    if (obs) {
+      obs.disconnect();
+      state.shadowObservers.delete(sr);
+    }
+    state.shadowRoots.delete(sr);
+  }
+
+  function attachShadowRoot(sr) {
+    if (!sr || state.shadowRoots.has(sr)) return;
+    state.shadowRoots.add(sr);
+    ensureShadowStyle(sr);
+
+    const obs = new MutationObserver(handleMutations);
+    obs.observe(sr, { childList: true, subtree: true, characterData: true });
+    state.shadowObservers.set(sr, obs);
+  }
+
+  // Collect leaf text containers across both light DOM and nested open Shadow DOM.
   function collectBlocks(root) {
     const blocks = [];
-    if (!root || root.nodeType !== 1) return blocks;
+    if (!root) return blocks;
 
-    const walk = (el) => {
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 11) {
+        // ShadowRoot (DocumentFragment)
+        attachShadowRoot(node);
+        for (let ch = node.firstElementChild; ch; ch = ch.nextElementSibling) {
+          if (!isSkippedElement(ch) && !isBlockCandidate(ch) && !ch.shadowRoot && !hasBlockChild(ch) && (ch.textContent || '').trim().length >= 4) {
+            blocks.push(ch);
+          } else {
+            walk(ch);
+          }
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const el = node;
       if (isSkippedElement(el)) return;
-      const tag = el.tagName;
-      if (BLOCK_TAGS.has(tag)) {
+
+      // Dive into open Shadow DOM (Bilibili comments, YouTube, Reddit, Lit/Web Components)
+      if (el.shadowRoot) {
+        walk(el.shadowRoot);
+      } else if (el.tagName.includes('-')) {
+        scheduleShadowProbe(el);
+      }
+
+      if (isBlockCandidate(el)) {
         if (!hasBlockChild(el)) {
           blocks.push(el);
+          // Even leaf block might contain custom-element children with shadowRoots
+          for (let ch = el.firstElementChild; ch; ch = ch.nextElementSibling) {
+            if (ch.shadowRoot || ch.tagName.includes('-')) walk(ch);
+          }
           return;
         }
         // Mixed block (e.g. <li>Text <ul>...</ul></li>): process direct inline text + recurse children.
@@ -182,7 +358,7 @@
             hasDirectText = true;
             break;
           }
-          if (n.nodeType === 1 && !BLOCK_TAGS.has(n.tagName) && !isSkippedElement(n) && (n.textContent || '').trim()) {
+          if (n.nodeType === 1 && !BLOCK_TAGS.has(n.tagName) && !n.shadowRoot && !isSkippedElement(n) && (n.textContent || '').trim()) {
             hasDirectText = true;
             break;
           }
@@ -193,6 +369,7 @@
         walk(ch);
       }
     };
+
     walk(root);
     return blocks;
   }
@@ -205,6 +382,7 @@
           if (n.nodeValue && n.nodeValue.length > 0) nodes.push(n);
         } else if (n.nodeType === 1) {
           if (isSkippedElement(n)) continue;
+          if (n.shadowRoot) continue;
           if (BLOCK_TAGS.has(n.tagName) && n !== blockEl) continue;
           walk(n);
         }
@@ -212,6 +390,21 @@
     };
     walk(blockEl);
     return nodes;
+  }
+
+  function unwrapContainer(container) {
+    if (!container || !container.querySelectorAll) return;
+    const wraps = container.querySelectorAll('span.rr-wrap');
+    for (const wrap of wraps) {
+      const orig = wrap.dataset.rrOrig ?? wrap.textContent ?? '';
+      const tn = document.createTextNode(orig);
+      if (wrap.parentNode) wrap.parentNode.replaceChild(tn, wrap);
+    }
+    const blocks = container.querySelectorAll('[data-rr-block]');
+    for (const b of blocks) b.removeAttribute('data-rr-block');
+    if (container.nodeType === 1 && container.hasAttribute('data-rr-block')) {
+      container.removeAttribute('data-rr-block');
+    }
   }
 
   function findCitationRanges(text) {
@@ -241,12 +434,10 @@
     }
 
     const trimmed = combined.trim();
-    // Skip pure icons / single-char badges / tiny UI counters
+    // Skip pure icons / tiny 1-3 char UI badges
     if (trimmed.length < 4) return;
     if (!/[\p{Script=Han}\p{Script=Latin}]/u.test(trimmed)) return;
 
-    // Run Rhythmic Reading Core 0.6.1 on the unified block text.
-    // Pass citation markers as protectedRanges so Core skips emphasizing inside [1][2].
     const density = Math.max(0, Math.min(4, Number(state.settings.density) || 0));
     const citations = findCitationRanges(combined);
     const protectedRanges = citations.map(([start, end]) => ({ start, end }));
@@ -261,7 +452,6 @@
       for (const para of composed) {
         const base = para.offset || 0;
         for (const r of para.runs) {
-          // Core 0.6.1 run strengths are 0, 0.5 (minor/transition), and 1 (lead/emphasis)
           const code = r.strength >= 0.9 ? 2 : r.strength >= 0.25 ? 1 : 0;
           if (code === 0) continue;
           const a = Math.max(0, base + r.start);
@@ -323,14 +513,17 @@
   function restoreDOM() {
     state.mutating = true;
     try {
-      const wraps = document.querySelectorAll('span.rr-wrap');
-      for (const wrap of wraps) {
-        const orig = wrap.dataset.rrOrig ?? wrap.textContent ?? '';
-        const tn = document.createTextNode(orig);
-        if (wrap.parentNode) wrap.parentNode.replaceChild(tn, wrap);
+      // 1. Clean all tracked open ShadowRoots first
+      for (const sr of [...state.shadowRoots]) {
+        if (sr.host && sr.host.isConnected) {
+          unwrapContainer(sr);
+          const st = sr.getElementById ? sr.getElementById(STYLE_ID) : sr.querySelector('#' + STYLE_ID);
+          if (st) st.remove();
+        }
+        detachShadowRoot(sr);
       }
-      const blocks = document.querySelectorAll('[data-rr-block]');
-      for (const b of blocks) b.removeAttribute('data-rr-block');
+      // 2. Clean main document
+      unwrapContainer(document);
       document.documentElement.classList.remove('rr-active', 'rr-mono-links', 'rr-mute-meta', 'rr-font-sans', 'rr-font-serif');
       const style = document.getElementById(STYLE_ID);
       if (style) style.remove();
@@ -339,37 +532,70 @@
     }
   }
 
-  function startObserver() {
-    if (state.observer) state.observer.disconnect();
-    state.observer = new MutationObserver((mutations) => {
-      if (!state.active || state.mutating) return;
-      for (const m of mutations) {
-        for (const node of m.addedNodes) {
-          if (node.nodeType === 1 && !isSkippedElement(node)) {
-            state.pendingRoots.add(node);
-          } else if (node.nodeType === 3 && node.parentElement && !isInsideSkipped(node)) {
-            const blk = node.parentElement.closest('p,li,blockquote,dd,dt,td,th,div,article,section');
-            if (blk) {
-              blk.removeAttribute('data-rr-block');
-              state.pendingRoots.add(blk);
-            }
+  function closestBlock(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hasAttribute('data-rr-block') || BLOCK_TAGS.has(cur.tagName)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function handleMutations(mutations) {
+    if (!state.active || state.mutating) return;
+    for (const m of mutations) {
+      if (m.type === 'characterData') {
+        const parent = m.target && m.target.parentElement;
+        if (parent && !isInsideSkipped(parent)) {
+          const blk = closestBlock(parent);
+          if (blk) state.dirtyBlocks.add(blk);
+        }
+        continue;
+      }
+      for (const node of m.addedNodes) {
+        if (node.nodeType === 1 && !isSkippedElement(node)) {
+          const existingBlk = node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-rr-block="1"]');
+          if (existingBlk) {
+            state.dirtyBlocks.add(existingBlk);
           }
+          state.pendingRoots.add(node);
+        } else if (node.nodeType === 3 && node.parentElement && !isInsideSkipped(node)) {
+          const blk = closestBlock(node.parentElement);
+          if (blk) state.dirtyBlocks.add(blk);
         }
       }
-      if (state.pendingRoots.size) {
-        clearTimeout(state.debounceTimer);
-        state.debounceTimer = setTimeout(() => {
-          const roots = [...state.pendingRoots];
-          state.pendingRoots.clear();
-          if (!state.active) return;
-          for (const r of roots) {
-            if (r.isConnected) processTree(r);
+    }
+    if (state.pendingRoots.size || state.dirtyBlocks.size) {
+      clearTimeout(state.debounceTimer);
+      state.debounceTimer = setTimeout(() => {
+        const roots = [...state.pendingRoots];
+        const dirty = [...state.dirtyBlocks];
+        state.pendingRoots.clear();
+        state.dirtyBlocks.clear();
+        if (!state.active) return;
+
+        state.mutating = true;
+        try {
+          for (const blk of dirty) {
+            if (!blk.isConnected) continue;
+            unwrapContainer(blk);
+            processBlock(blk);
           }
-        }, 220);
-      }
-    });
+        } finally {
+          state.mutating = false;
+        }
+        for (const r of roots) {
+          if (r.isConnected) processTree(r);
+        }
+      }, 200);
+    }
+  }
+
+  function startObserver() {
+    if (state.observer) state.observer.disconnect();
+    state.observer = new MutationObserver(handleMutations);
     if (document.body) {
-      state.observer.observe(document.body, { childList: true, subtree: true });
+      state.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
   }
 
@@ -383,14 +609,13 @@
     state.active = true;
 
     if (wasActive && prevDensity !== state.settings.density) {
-      // Density changed: unwrap and re-segment cleanly
+      // Density changed: unwrap and re-segment cleanly across light & shadow DOM
       state.mutating = true;
       try {
-        for (const wrap of document.querySelectorAll('span.rr-wrap')) {
-          const orig = wrap.dataset.rrOrig ?? wrap.textContent ?? '';
-          if (wrap.parentNode) wrap.parentNode.replaceChild(document.createTextNode(orig), wrap);
+        for (const sr of [...state.shadowRoots]) {
+          if (sr.host && sr.host.isConnected) unwrapContainer(sr);
         }
-        for (const b of document.querySelectorAll('[data-rr-block]')) b.removeAttribute('data-rr-block');
+        unwrapContainer(document);
       } finally {
         state.mutating = false;
       }
@@ -405,7 +630,11 @@
   function disable() {
     state.active = false;
     clearTimeout(state.debounceTimer);
+    clearTimeout(state.shadowProbeTimer);
+    state.shadowProbeTimer = null;
     state.pendingRoots.clear();
+    state.dirtyBlocks.clear();
+    state.shadowProbeQueue.clear();
     if (state.observer) {
       state.observer.disconnect();
       state.observer = null;
@@ -450,7 +679,6 @@
       };
     }
 
-    // Whole article extraction
     const candidate = document.querySelector('article') || document.querySelector('main') || document.body;
     const clean = cloneCleanHTML(candidate);
     return {
@@ -467,22 +695,28 @@
     if (!msg || !msg.type) return;
     switch (msg.type) {
       case 'RR_PING':
-        sendResponse({ ok: true, active: state.active });
+        if (IS_TOP) sendResponse({ ok: true, active: state.active });
         return;
       case 'RR_GET_STATE':
-        sendResponse({ ok: true, active: state.active, host: location.hostname });
+        if (IS_TOP) sendResponse({ ok: true, active: state.active, host: location.hostname });
         return;
-      case 'RR_APPLY':
-        sendResponse(enable(msg.settings));
+      case 'RR_APPLY': {
+        const res = enable(msg.settings);
+        if (IS_TOP) sendResponse(res);
         return;
-      case 'RR_DISABLE':
-        sendResponse(disable());
+      }
+      case 'RR_DISABLE': {
+        const res = disable();
+        if (IS_TOP) sendResponse(res);
         return;
-      case 'RR_TOGGLE':
-        sendResponse(state.active ? disable() : enable(msg.settings));
+      }
+      case 'RR_TOGGLE': {
+        const res = state.active ? disable() : enable(msg.settings);
+        if (IS_TOP) sendResponse(res);
         return;
+      }
       case 'RR_EXTRACT_FOR_APP':
-        sendResponse(extractForApp(msg.fallbackSelection));
+        if (IS_TOP) sendResponse(extractForApp(msg.fallbackSelection));
         return;
     }
   });

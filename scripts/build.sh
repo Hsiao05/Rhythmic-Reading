@@ -62,17 +62,27 @@ build_macos_app() {
   <string>Rhythmic Reading</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>CFBundleSignature</key>
+  <string>????</string>
   <key>CFBundleShortVersionString</key>
   <string>$VERSION</string>
   <key>CFBundleVersion</key>
   <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>用于在系统任意应用中捕获划选文字以开启节律速读。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
 </plist>
 PLIST
+
+  if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - --timestamp=none "$appdir"
+  else
+    python3 "$ROOT/scripts/macos_adhoc_sign.py" "$appdir"
+  fi
 
   python3 - "$stage" "$OUT/release/RhythmicReading-macos-$arch.zip" <<'PY'
 import os, sys, zipfile

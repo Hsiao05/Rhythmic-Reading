@@ -2,6 +2,7 @@ package readerui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -461,24 +462,53 @@ func (a *App) View(c *ui.Context) {
 	}
 	topBarAlpha := clamp01(root.AnimateTo("topBarAlpha", targetTopAlpha, ui.Smooth))
 
-	availW := float64(winW) - float64(fullRailWidth) - 20
+	padX := float32(28)
 	if a.LookupMode {
-		availW = float64(winW) - 48
+		padX = 24
 	}
+	availW := float64(winW) - float64(2*padX)
 	if availW < 260 {
 		availW = 260
 	}
 	lay := engine.Layout(availW, float64(a.Prefs.FontZoom), a.Prefs.Measure)
 	a.ensureComposed(lay.Columns)
 
-	root.Children(func() {
-		ui.Row(c).Fill().Children(func() {
-			// 1. Auto-hiding, vertically scrollable macOS capsule rail
-			a.renderControlRail(c, pal, railW, railAlpha, fullRailWidth)
+	// Zero-shift sidebar geometry:
+	// When the window is wide enough that the naturally centered text column starts at
+	// or beyond fullRailWidth, the left rail floats over the empty left margin with
+	// 0.00px horizontal text movement. On narrow windows, padLeft increases smoothly by
+	// only the exact minimal overlap so the rail never covers text.
+	colW := float32(lay.Column)
+	if maxInner := winW - 2*padX; maxInner < colW {
+		colW = maxInner
+	}
+	if colW < 0 {
+		colW = 0
+	}
+	naturalLeft := (winW - colW) / 2
+	targetPadLeft := padX
+	if naturalLeft < fullRailWidth {
+		if winW-fullRailWidth-padX <= colW {
+			targetPadLeft = fullRailWidth
+		} else {
+			targetPadLeft = 2*fullRailWidth - (winW - padX - colW)
+			if targetPadLeft < padX {
+				targetPadLeft = padX
+			}
+			if targetPadLeft > fullRailWidth {
+				targetPadLeft = fullRailWidth
+			}
+		}
+	}
+	railFrac := railW / fullRailWidth
+	padLeft := padX + (targetPadLeft-padX)*railFrac
 
-			// 2. Main reading viewport (zero-shift fade mask + centered top bar overlay)
-			a.renderReadingViewport(c, pal, lay, winH, topBarAlpha)
-		})
+	root.Children(func() {
+		// 1. Full-width main reading viewport (zero-shift fade mask + centered top bar overlay)
+		a.renderReadingViewport(c, pal, lay, winH, topBarAlpha, padLeft, padX)
+
+		// 2. Auto-hiding, vertically scrollable macOS capsule rail floating on the left
+		a.renderControlRail(c, pal, railW, railAlpha, fullRailWidth)
 
 		if a.LookupMode {
 			// Permanent Lookup controls: top-left open-in-main pill + top-right drag handle
@@ -765,7 +795,7 @@ func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fu
 		padTop = 6
 	}
 
-	ui.Box(c).Width(railW).FillHeight().Shrink(0).PaddingTop(railTopMargin).Children(func() {
+	ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Width(railW).PaddingTop(railTopMargin).Children(func() {
 		// Scrollable rail container: wheel-scrollable on short windows, scrollbar hidden at rest!
 		railScroller := ui.Scroll(c).
 			Width(fullW).
@@ -941,7 +971,7 @@ func (a *App) railIconBtn(c *ui.Context, label, tip string, pal Palette, size fl
 // renderReadingViewport keeps the Scroll container permanently full-height at Y=0 so revealing
 // the centered top URL bar NEVER shifts a single pixel of text (at any scroll position!).
 // Instead, the top fade mask dynamically glides downward behind the appearing top bar!
-func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.LayoutSpec, winH, topBarAlpha float32) {
+func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.LayoutSpec, winH, topBarAlpha, padLeft, padRight float32) {
 	prevCrumb := a.currentCrumb
 	a.updateCurrentHeading()
 
@@ -989,13 +1019,11 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 	// Fixed, immutable PaddingTop -> text NEVER moves vertically when top bar reveals/hides!
 	const fixedPadTop = float32(62)
 	padTop := fixedPadTop
-	padX := float32(28)
 	if a.LookupMode {
 		padTop = 52
-		padX = 24
 	}
 
-	ui.Box(c).Grow(1).FillHeight().Children(func() {
+	ui.Box(c).Fill().Children(func() {
 		scrollEl := ui.Scroll(c).
 			Fill().
 			TrackScroll(&a.scroll).
@@ -1007,8 +1035,8 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 				AlignItems(ui.Center).
 				PaddingTop(padTop).
 				PaddingBottom(110).
-				PaddingRight(padX).
-				PaddingLeft(14).
+				PaddingRight(padRight).
+				PaddingLeft(padLeft).
 				Children(func() {
 					col := ui.Column(c).
 						FillWidth().
@@ -1559,20 +1587,14 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
 						a.savePrefs()
 					}
 				})
-				a.weightRow(c, "正文", pal, a.Prefs.WeightBody, 200, 600, func(v int) {
-					a.Prefs.WeightBody = v
-					a.Prefs.Clamp()
-					a.savePrefs()
+				a.weightRow(c, "正文", pal, a.Prefs.WeightBody, func(v int) {
+					a.setWeight("body", v)
 				})
-				a.weightRow(c, "过渡", pal, a.Prefs.WeightMinor, 300, 700, func(v int) {
-					a.Prefs.WeightMinor = v
-					a.Prefs.Clamp()
-					a.savePrefs()
+				a.weightRow(c, "过渡", pal, a.Prefs.WeightMinor, func(v int) {
+					a.setWeight("minor", v)
 				})
-				a.weightRow(c, "强调", pal, a.Prefs.WeightLead, 400, 900, func(v int) {
-					a.Prefs.WeightLead = v
-					a.Prefs.Clamp()
-					a.savePrefs()
+				a.weightRow(c, "强调", pal, a.Prefs.WeightLead, func(v int) {
+					a.setWeight("lead", v)
 				})
 			})
 
@@ -1587,11 +1609,63 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
 	})
 }
 
-func (a *App) weightRow(c *ui.Context, label string, pal Palette, val, minV, maxV int, onChange func(int)) {
-	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(pal.Heading)
-		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-			decBtn := ui.ButtonBase(c).Size(24, 22).Radius(6).Center().Background(pal.PillHover).Border(1, pal.PillBorder)
+func (a *App) setWeight(tier string, raw int) {
+	snapped := int(math.Round(float64(raw)/float64(prefs.FontWeightStep))) * prefs.FontWeightStep
+	if snapped < prefs.MinFontWeight {
+		snapped = prefs.MinFontWeight
+	} else if snapped > prefs.MaxFontWeight {
+		snapped = prefs.MaxFontWeight
+	}
+	switch tier {
+	case "body":
+		a.Prefs.WeightBody = snapped
+		if a.Prefs.WeightMinor < snapped {
+			a.Prefs.WeightMinor = snapped
+		}
+		if a.Prefs.WeightLead < a.Prefs.WeightMinor {
+			a.Prefs.WeightLead = a.Prefs.WeightMinor
+		}
+	case "minor":
+		a.Prefs.WeightMinor = snapped
+		if a.Prefs.WeightBody > snapped {
+			a.Prefs.WeightBody = snapped
+		}
+		if a.Prefs.WeightLead < snapped {
+			a.Prefs.WeightLead = snapped
+		}
+	case "lead":
+		a.Prefs.WeightLead = snapped
+		if a.Prefs.WeightMinor > snapped {
+			a.Prefs.WeightMinor = snapped
+		}
+		if a.Prefs.WeightBody > a.Prefs.WeightMinor {
+			a.Prefs.WeightBody = a.Prefs.WeightMinor
+		}
+	}
+	a.Prefs.Clamp()
+	a.savePrefs()
+}
+
+func (a *App) weightRow(c *ui.Context, label string, pal Palette, val int, onChange func(int)) {
+	const (
+		minV = prefs.MinFontWeight
+		maxV = prefs.MaxFontWeight
+		step = prefs.FontWeightStep
+	)
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(pal.Heading).Shrink(0)
+
+		fval := float64(val)
+		sl := ui.Slider(c, &fval, float64(minV), float64(maxV)).Grow(1).MinWidth(74).Label(label + "字重")
+		if sl.Changed() {
+			snapped := int(math.Round(fval/float64(step))) * step
+			if snapped != val {
+				onChange(snapped)
+			}
+		}
+
+		ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
+			decBtn := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Background(pal.PillHover).Border(1, pal.PillBorder)
 			if val > minV {
 				decBtn.Cursor(ui.CursorPointer)
 				if decBtn.Hovered() {
@@ -1602,16 +1676,16 @@ func (a *App) weightRow(c *ui.Context, label string, pal Palette, val, minV, max
 			if val <= minV {
 				decCol = pal.PillMuted.Alpha(0.4)
 			}
-			decBtn.Children(func() { ui.Text(c, "−").FontSize(13).TextColor(decCol) })
+			decBtn.Children(func() { ui.Text(c, "−").FontSize(12).TextColor(decCol) })
 			if val > minV && decBtn.Clicked() {
-				onChange(val - 50)
+				onChange(val - step)
 			}
 
-			ui.Box(c).Width(36).Center().Children(func() {
-				ui.Text(c, fmt.Sprintf("%d", val)).FontSize(11.5).FontWeight(500).TextColor(pal.Body)
+			ui.Box(c).Width(28).Center().Children(func() {
+				ui.Text(c, fmt.Sprintf("%d", val)).FontSize(11).FontWeight(500).TextColor(pal.Body)
 			})
 
-			incBtn := ui.ButtonBase(c).Size(24, 22).Radius(6).Center().Background(pal.PillHover).Border(1, pal.PillBorder)
+			incBtn := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Background(pal.PillHover).Border(1, pal.PillBorder)
 			if val < maxV {
 				incBtn.Cursor(ui.CursorPointer)
 				if incBtn.Hovered() {
@@ -1622,9 +1696,9 @@ func (a *App) weightRow(c *ui.Context, label string, pal Palette, val, minV, max
 			if val >= maxV {
 				incCol = pal.PillMuted.Alpha(0.4)
 			}
-			incBtn.Children(func() { ui.Text(c, "+").FontSize(13).TextColor(incCol) })
+			incBtn.Children(func() { ui.Text(c, "+").FontSize(12).TextColor(incCol) })
 			if val < maxV && incBtn.Clicked() {
-				onChange(val + 50)
+				onChange(val + step)
 			}
 		})
 	})

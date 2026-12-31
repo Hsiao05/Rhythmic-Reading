@@ -31,7 +31,7 @@ async function ensureInjected(tabId) {
     if (resp && resp.ok) return true;
   } catch {}
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, allFrames: true },
     files: ['engine.js', 'content.js']
   });
   return true;
