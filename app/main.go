@@ -111,8 +111,10 @@ func main() {
 			}
 			return
 		}
+		// Prepare Core 0.6.1 indexing OFF the UI thread so opening large books never blocks a frame!
+		prep := readerui.PrepareDocument(d)
 		if win != nil {
-			win.Update(func() { app.SetDocument(d) })
+			win.Update(func() { app.SetPreparedDocument(prep) })
 			bringMainToFront()
 		}
 	}
@@ -128,26 +130,10 @@ func main() {
 			}
 			return
 		}
+		prep := readerui.PrepareDocument(d)
 		if win != nil {
-			win.Update(func() { app.SetDocument(d) })
+			win.Update(func() { app.SetPreparedDocument(prep) })
 			bringMainToFront()
-		}
-	}
-
-	openLinkInApp := func(targetWin *mygo.Window, targetApp *readerui.App, rawURL string) {
-		if targetWin != nil {
-			targetWin.Update(func() { targetApp.SetStatus("正在加载…") })
-		}
-		d, err := doc.FetchURL(rawURL)
-		if err != nil {
-			_ = mygo.Shell.OpenExternal(rawURL)
-			if targetWin != nil {
-				targetWin.Update(func() { targetApp.SetStatus("") })
-			}
-			return
-		}
-		if targetWin != nil {
-			targetWin.Update(func() { targetApp.PushDocument(d) })
 		}
 	}
 
@@ -170,10 +156,10 @@ func main() {
 			Filters: []mygo.FileFilter{
 				{
 					Name:       "支持的文档",
-					Extensions: []string{"md", "markdown", "txt", "docx", "csv", "tsv", "xlsx", "pdf", "html", "htm"},
+					Extensions: []string{"md", "markdown", "txt", "docx", "pptx", "csv", "tsv", "xlsx", "pdf", "html", "htm"},
 				},
 				{Name: "Markdown / 文本", Extensions: []string{"md", "markdown", "txt", "log"}},
-				{Name: "Word / 表格", Extensions: []string{"docx", "csv", "tsv", "xlsx"}},
+				{Name: "Word / PPT / 表格", Extensions: []string{"docx", "pptx", "csv", "tsv", "xlsx"}},
 				{Name: "PDF / 网页", Extensions: []string{"pdf", "html", "htm"}},
 				{Name: "所有文件", Extensions: []string{"*"}},
 			},
@@ -269,7 +255,7 @@ func main() {
 		OnOpenDialog:   openFileDialog,
 		OnImportFont:   func(mode string) { importFontDialog(win, mode) },
 		OnPasteSubmit:  func(text string) { openPastedOrURL(text, "", "") },
-		OnOpenLink:     func(u string) { openLinkInApp(win, app, u) },
+		OnOpenLink:     func(u string) { _ = mygo.Shell.OpenExternal(u) },
 		OnOpenDefault:  openDefault,
 		OnResizeStart: func() {
 			if win == nil {
@@ -313,7 +299,7 @@ func main() {
 
 	lookupApp = readerui.NewApp(userPrefs, readerui.Callbacks{
 		OnImportFont: func(mode string) { importFontDialog(lookupWin, mode) },
-		OnOpenLink:   func(u string) { openLinkInApp(lookupWin, lookupApp, u) },
+		OnOpenLink:   func(u string) { _ = mygo.Shell.OpenExternal(u) },
 		OnPromoteToMain: func(d *doc.Document) {
 			if lookupWin != nil {
 				lookupWin.Hide()

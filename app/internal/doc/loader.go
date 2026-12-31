@@ -31,6 +31,10 @@ func LoadFile(path string) (*Document, error) {
 		d, err = ParseDocx(data, title)
 	case ".doc":
 		return nil, fmt.Errorf("暂不支持旧版二进制 .doc 格式，请先另存为 .docx 或复制到剪贴板后按快捷键阅读")
+	case ".pptx":
+		d, err = ParsePPTX(data, title)
+	case ".ppt":
+		return nil, fmt.Errorf("暂不支持旧版二进制 .ppt 格式，请先另存为 .pptx 后再导入阅读")
 	case ".csv":
 		d, err = ParseCSV(data, title, false)
 	case ".tsv":

@@ -7,15 +7,36 @@ const DEFAULTS = {
   weightMinor: 500,
   weightLead: 700,
   fontMode: 'page',
+  sansFont: '',
+  serifFont: '',
+  tableRapid: true,
   monoLinks: true,
   muteCitations: true,
   autoHosts: {}
 };
 
+const PRESET_FONTS = [
+  'Noto Sans SC',
+  'Source Han Sans SC',
+  'PingFang SC',
+  'HarmonyOS Sans SC',
+  'MiSans',
+  'Microsoft YaHei',
+  'Noto Serif SC',
+  'Source Han Serif SC',
+  'Songti SC',
+  'LXGW WenKai',
+  'Inter',
+  'SF Pro Text',
+  'Georgia'
+];
+
 let currentTab = null;
 let currentHost = '';
 let pageActive = false;
 let settings = { ...DEFAULTS };
+let localFontsLoaded = false;
+let fontInputTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -29,6 +50,20 @@ function showToast(text) {
   el.hidden = false;
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+function populateFontDatalist(names) {
+  const list = $('localFontList');
+  list.innerHTML = '';
+  for (const name of names) {
+    const opt = document.createElement('option');
+    opt.value = name;
+    list.appendChild(opt);
+  }
+}
+
+function activeCustomFontKey() {
+  return settings.fontMode === 'serif' ? 'serifFont' : 'sansFont';
 }
 
 function render() {
@@ -49,11 +84,35 @@ function render() {
   $('weightMinorRange').value = String(settings.weightMinor);
   $('weightLeadRange').value = String(settings.weightLead);
 
+  // Table Rhythmic toggle grays out & disables when master Rhythmic toggle is off
+  const tableRow = $('tableRapidRow');
+  const tableCb = $('tableRapid');
+  tableRow.classList.toggle('disabled-row', !pageActive);
+  tableCb.disabled = !pageActive;
+  tableCb.checked = pageActive && settings.tableRapid !== false;
+
   $('monoLinks').checked = settings.monoLinks !== false;
   $('muteCitations').checked = settings.muteCitations !== false;
 
   for (const btn of document.querySelectorAll('.seg-btn')) {
     btn.classList.toggle('active', btn.dataset.font === settings.fontMode);
+  }
+
+  // Custom font input row (shown for 等线 / 衬线, hidden for 网页)
+  const cfRow = $('customFontRow');
+  const cfInput = $('customFontInput');
+  const clearBtn = $('clearFontBtn');
+  if (settings.fontMode === 'sans' || settings.fontMode === 'serif') {
+    cfRow.hidden = false;
+    const key = activeCustomFontKey();
+    const curVal = (settings[key] || '').trim();
+    cfInput.placeholder = settings.fontMode === 'serif' ? '默认（Noto Serif）' : '默认（Noto Sans）';
+    if (document.activeElement !== cfInput) {
+      cfInput.value = curVal;
+    }
+    clearBtn.hidden = curVal.length === 0;
+  } else {
+    cfRow.hidden = true;
   }
 }
 
@@ -96,6 +155,8 @@ async function syncPage(forceEnable) {
 }
 
 async function init() {
+  populateFontDatalist(PRESET_FONTS);
+
   const saved = await chrome.storage.sync.get(DEFAULTS);
   settings = {
     ...DEFAULTS,
@@ -198,9 +259,73 @@ for (const slider of document.querySelectorAll('.w-slider')) {
 for (const btn of document.querySelectorAll('.seg-btn')) {
   btn.addEventListener('click', () => {
     settings.fontMode = btn.dataset.font;
+    render();
     syncPage(true);
   });
 }
+
+function applyCustomFontValue(val, immediate) {
+  const key = activeCustomFontKey();
+  settings[key] = (val || '').trim();
+  $('clearFontBtn').hidden = settings[key].length === 0;
+  clearTimeout(fontInputTimer);
+  if (immediate) {
+    syncPage(true);
+  } else {
+    fontInputTimer = setTimeout(() => syncPage(true), 200);
+  }
+}
+
+$('customFontInput').addEventListener('input', (e) => {
+  applyCustomFontValue(e.target.value, false);
+});
+
+$('customFontInput').addEventListener('change', (e) => {
+  applyCustomFontValue(e.target.value, true);
+});
+
+$('clearFontBtn').addEventListener('click', () => {
+  $('customFontInput').value = '';
+  applyCustomFontValue('', true);
+});
+
+$('scanFontsBtn').addEventListener('click', async () => {
+  if (typeof window.queryLocalFonts !== 'function') {
+    showToast('可直接输入已安装的字体名');
+    $('customFontInput').focus();
+    return;
+  }
+  try {
+    const fonts = await window.queryLocalFonts();
+    const seen = new Set();
+    const names = [];
+    for (const f of fonts) {
+      if (f && f.family && !seen.has(f.family)) {
+        seen.add(f.family);
+        names.push(f.family);
+      }
+    }
+    names.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    if (names.length > 0) {
+      populateFontDatalist(names);
+      localFontsLoaded = true;
+      showToast(`已读取 ${names.length} 个本机字体`);
+    } else {
+      showToast('未读取到本机字体，可手动输入');
+    }
+    $('customFontInput').focus();
+  } catch {
+    if (!localFontsLoaded) populateFontDatalist(PRESET_FONTS);
+    showToast('已加载常用字体，也可直接输入字体名');
+    $('customFontInput').focus();
+  }
+});
+
+$('tableRapid').addEventListener('change', (e) => {
+  if (!pageActive) return;
+  settings.tableRapid = e.target.checked;
+  syncPage(true);
+});
 
 $('monoLinks').addEventListener('change', (e) => {
   settings.monoLinks = e.target.checked;

@@ -3,7 +3,7 @@
   "name": "Rhythmic Reading",
   "version": "0.6.1",
   "minimum_chrome_version": "116",
-  "description": "基于 Rhythmic Reading Core 0.6.1，直接在网页正文中应用节律排版，支持弹出页精细调节或一键在桌面端打开。",
+  "description": "基于 Rhythmic Reading Core 0.6.1，直接在网页正文中应用 Rhythmic 排版，支持自定义字体与弹出页精细调节，或一键在桌面端打开。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

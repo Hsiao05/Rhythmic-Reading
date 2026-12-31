@@ -71,7 +71,7 @@ build_macos_app() {
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>用于在系统任意应用中捕获划选文字以开启节律速读。</string>
+  <string>用于在系统任意应用中捕获划选文字以开启 Rhythmic 速读。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

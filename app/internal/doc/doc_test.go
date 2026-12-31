@@ -3,6 +3,8 @@ package doc
 import (
 	"archive/zip"
 	"bytes"
+	"image"
+	"image/png"
 	"os"
 	"strings"
 	"testing"
@@ -134,6 +136,65 @@ func TestParseRealPDF(t *testing.T) {
 			rs = rs[:50]
 		}
 		t.Logf("  block[%d] kind=%d: %s", i, d.Blocks[i].Kind, string(rs))
+	}
+}
+
+func TestParsePPTXWithNotesTableAndImage(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addZip := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(content))
+	}
+	addZip("ppt/presentation.xml", `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`)
+	addZip("ppt/_rels/presentation.xml.rels", `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`)
+	addZip("ppt/slides/_rels/slide1.xml.rels", `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/><Relationship Id="rNote1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`)
+	addZip("ppt/slides/slide1.xml", `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>季度研发总结</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:pPr lvl="0"/><a:buChar char="•"/><a:r><a:t>流畅度提升 200%</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`)
+	addZip("ppt/notesSlides/notesSlide1.xml", `<?xml version="1.0"?><p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>重点演示虚拟化滚动性能</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`)
+
+	// Create a valid 64x64 PNG inside ppt/media/image1.png
+	pngImg := make([]byte, 0, 512)
+	{
+		var pb bytes.Buffer
+		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		_ = png.Encode(&pb, im)
+		pngImg = pb.Bytes()
+	}
+	w, _ := zw.Create("ppt/media/image1.png")
+	_, _ = w.Write(pngImg)
+	_ = zw.Close()
+
+	d, err := ParsePPTX(buf.Bytes(), "")
+	if err != nil {
+		t.Fatalf("ParsePPTX failed: %v", err)
+	}
+	if d.Title != "季度研发总结" {
+		t.Fatalf("unexpected PPTX title %q", d.Title)
+	}
+	foundHeading, foundBullet, foundImg, foundNote := false, false, false, false
+	for _, b := range d.Blocks {
+		switch b.Kind {
+		case BlockHeading:
+			foundHeading = true
+		case BlockListItem:
+			if strings.Contains(b.Text, "流畅度") {
+				foundBullet = true
+			}
+		case BlockImage:
+			if len(b.ImageData) > 0 {
+				foundImg = true
+			}
+		case BlockQuote:
+			if strings.Contains(b.Text, "备注：") {
+				foundNote = true
+			}
+		}
+	}
+	if !foundHeading || !foundBullet || !foundImg || !foundNote {
+		t.Fatalf("missing pptx blocks: heading=%v bullet=%v img=%v note=%v", foundHeading, foundBullet, foundImg, foundNote)
 	}
 }
 

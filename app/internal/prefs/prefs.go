@@ -20,14 +20,20 @@ const (
 	DefaultCustomWidth = 44  // 自定义宽度默认 44 字
 	MinCustomMeasure   = 20
 	MaxCustomMeasure   = 80
+	DefaultUIZoom      = 100 // 界面全局缩放默认 100%
+	MinUIZoom          = 75  // 最小缩放 75%
+	MaxUIZoom          = 175 // 最大缩放 175%
+	UIZoomStep         = 5   // 每次步进 5%
 )
 
 // Preferences stores persistent user reading settings.
 type Preferences struct {
 	Rapid            bool   `json:"rapid"`
+	TableRapid       bool   `json:"table_rapid"`       // apply rhythmic cues inside table cells (default true)
 	Density          int    `json:"density"`           // 0..4 (1..5 档)
 	Contrast         int    `json:"contrast"`          // 0..3 (1..4 档)
 	FontZoom         int    `json:"font_zoom"`         // -4..12
+	UIZoom           int    `json:"ui_zoom"`           // 75..175 (%) global interface zoom
 	Theme            string `json:"theme"`             // "auto", "light", "sepia", "dark"
 	Measure          string `json:"measure"`           // "auto", "compact"(28), "short"(24), "standard"(32), "wide"(38), "xl"(48), "full", "custom"
 	CustomMeasure    int    `json:"custom_measure"`    // 20..80 chars when Measure == "custom"
@@ -56,9 +62,11 @@ func DefaultHotkey() string {
 func Default() Preferences {
 	return Preferences{
 		Rapid:            true,
+		TableRapid:       true,
 		Density:          DefaultDensity,
 		Contrast:         DefaultContrast,
 		FontZoom:         0,
+		UIZoom:           DefaultUIZoom,
 		Theme:            "auto",
 		Measure:          "auto",
 		CustomMeasure:    DefaultCustomWidth,
@@ -132,6 +140,14 @@ func (p *Preferences) Clamp() {
 	} else if p.FontZoom > 12 {
 		p.FontZoom = 12
 	}
+	if p.UIZoom == 0 {
+		p.UIZoom = DefaultUIZoom
+	}
+	if p.UIZoom < MinUIZoom {
+		p.UIZoom = MinUIZoom
+	} else if p.UIZoom > MaxUIZoom {
+		p.UIZoom = MaxUIZoom
+	}
 	switch p.Theme {
 	case "auto", "light", "sepia", "dark":
 	default:
@@ -171,6 +187,20 @@ func (p *Preferences) Clamp() {
 	if p.WeightLead < p.WeightMinor {
 		p.WeightLead = p.WeightMinor
 	}
+}
+
+// UIZoomFactor returns the global UI zoom multiplier (0.75..1.75, default 1.0).
+func (p Preferences) UIZoomFactor() float32 {
+	z := p.UIZoom
+	if z <= 0 {
+		z = DefaultUIZoom
+	}
+	if z < MinUIZoom {
+		z = MinUIZoom
+	} else if z > MaxUIZoom {
+		z = MaxUIZoom
+	}
+	return float32(z) / 100.0
 }
 
 // EffectiveMeasure returns the measure specifier consumed by engine.Layout.

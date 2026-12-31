@@ -3,9 +3,12 @@ package readerui
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -67,12 +70,13 @@ type App struct {
 	LookupMode bool
 	CB         Callbacks
 
-	engDoc     *engine.Document
-	blockToEng map[int]int
-	composed   []engine.ComposedParagraph
-	compKey    string
+	engDoc        *engine.Document
+	blockToEng    map[int]int
+	composedCache map[int]engine.ComposedParagraph
+	composedOpts  engine.ComposeOptions
+	compKey       string
 
-	scroll          ui.ScrollState
+	docList         ui.ListState
 	railScroll      ui.ScrollState
 	tocScroll       ui.ScrollState
 	settingsOpen    bool
@@ -89,15 +93,18 @@ type App struct {
 	statusBanner    string
 	currentCrumb    string
 	activeHeadingID int
-	headingY        map[int]float32
-	viewportTopY    float32
 	fontOptions     []string
 	fontsLoading    bool
 	fontsLoaded     bool
 
-	// Per-block optical right-edge alignment cache (invalidated only when layout/font/theme changes)
-	alignedKey   string
-	alignedCache map[int][]StyledPiece
+	// Per-block optical right-edge alignment, table & GPU image caches (never evicted by sibling block widths!)
+	alignedKey       string
+	alignedCache     map[int]alignedCacheEntry
+	tableSpansKey    string
+	tableSpansCache  map[tableCellKey][]ui.Span
+	tableLayoutCache map[int]tableLayoutEntry
+	tableScrolls     map[int]*ui.ScrollState
+	imageCache       map[int]ui.ImageSource
 
 	// Auto-hide left rail state
 	railShown       bool
@@ -119,17 +126,54 @@ type App struct {
 	contrastHint          string
 	contrastHintUntil     time.Time
 	contrastCapsuleBounds ui.Rect
+
+	// Viewport-bottom sticky horizontal scrollbar for tall overflowing tables
+	stickyTable           stickyTableBar
+	stickyTableDragging   bool
+	stickyTableDragBlock  int
+	stickyTableGrabOffset float32
+}
+
+type stickyTableBar struct {
+	active      bool
+	blockIdx    int
+	left        float32
+	width       float32
+	availW      float32
+	tableW      float32
+	visibleSpan float32
+	scroll      *ui.ScrollState
+}
+
+type alignedCacheEntry struct {
+	width  float32
+	pieces []StyledPiece
+}
+
+type tableCellKey struct {
+	block, row, col int
+}
+
+type tableLayoutEntry struct {
+	availW   float32
+	cellSize float32
+	colW     []float32
+	tableW   float32
 }
 
 // NewApp constructs a clean, blank Typora-style reader App (no demo text).
 func NewApp(p prefs.Preferences, cb Callbacks) *App {
 	p.Clamp()
 	return &App{
-		Prefs:        p,
-		CB:           cb,
-		tocWidth:     216,
-		headingY:     make(map[int]float32),
-		alignedCache: make(map[int][]StyledPiece),
+		Prefs:            p,
+		CB:               cb,
+		tocWidth:         216,
+		composedCache:    make(map[int]engine.ComposedParagraph),
+		alignedCache:     make(map[int]alignedCacheEntry),
+		tableSpansCache:  make(map[tableCellKey][]ui.Span),
+		tableLayoutCache: make(map[int]tableLayoutEntry),
+		tableScrolls:     make(map[int]*ui.ScrollState),
+		imageCache:       make(map[int]ui.ImageSource),
 	}
 }
 
@@ -142,7 +186,7 @@ func (a *App) hasTOC() bool {
 func (a *App) IsBusy() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.settingsOpen || a.tocPinned || a.tocHoverOpen || a.tocResizing || a.recordingHotkey || a.resizingPopup
+	return a.settingsOpen || a.tocPinned || a.tocHoverOpen || a.tocResizing || a.recordingHotkey || a.resizingPopup || a.stickyTableDragging
 }
 
 // SyncPrefs updates preferences from a sibling window.
@@ -154,14 +198,54 @@ func (a *App) SyncPrefs(p prefs.Preferences) {
 	a.mu.Unlock()
 }
 
+// PreparedDocument holds a parsed Document alongside its pre-indexed Core 0.6.1 engine state,
+// allowing heavy preprocessing to run off the UI thread before swapping into the window.
+type PreparedDocument struct {
+	Doc        *doc.Document
+	EngDoc     *engine.Document
+	BlockToEng map[int]int
+}
+
+// PrepareDocument runs Core 0.6.1 paragraph indexing on d (safe to invoke from any goroutine).
+func PrepareDocument(d *doc.Document) *PreparedDocument {
+	if d == nil {
+		return nil
+	}
+	b2e := make(map[int]int)
+	var paras []string
+	var prot [][]engine.Interval
+	for i, b := range d.Blocks {
+		if b.Kind == doc.BlockParagraph || b.Kind == doc.BlockQuote || b.Kind == doc.BlockListItem {
+			b2e[i] = len(paras)
+			paras = append(paras, b.Text)
+			prot = append(prot, collectBlockProtectedRanges(b))
+		}
+	}
+	return &PreparedDocument{
+		Doc:        d,
+		EngDoc:     engine.PrepareParagraphsWithProtected(paras, prot),
+		BlockToEng: b2e,
+	}
+}
+
 // SetDocument replaces the active document, runs Rhythmic Reading Core 0.6.1 preprocessing, and resets scroll.
 func (a *App) SetDocument(d *doc.Document) {
-	a.setDocumentInternal(d, false)
+	a.setPreparedInternal(PrepareDocument(d), false)
+}
+
+// SetPreparedDocument swaps a pre-indexed document onto the UI thread in O(1) time.
+func (a *App) SetPreparedDocument(prep *PreparedDocument) {
+	a.setPreparedInternal(prep, false)
 }
 
 // PushDocument switches to a linked document while saving the previous one on the back stack.
 func (a *App) PushDocument(d *doc.Document) {
-	a.setDocumentInternal(d, true)
+	a.setPreparedInternal(PrepareDocument(d), true)
+}
+
+// PushPreparedDocument switches to a pre-indexed linked document in O(1) time.
+func (a *App) PushPreparedDocument(prep *PreparedDocument) {
+	a.setPreparedInternal(prep, true)
 }
 
 func collectBlockProtectedRanges(b doc.Block) []engine.Interval {
@@ -185,10 +269,11 @@ func collectBlockProtectedRanges(b doc.Block) []engine.Interval {
 	return ranges
 }
 
-func (a *App) setDocumentInternal(d *doc.Document, pushHistory bool) {
-	if d == nil {
+func (a *App) setPreparedInternal(prep *PreparedDocument, pushHistory bool) {
+	if prep == nil || prep.Doc == nil {
 		return
 	}
+	d := prep.Doc
 	a.mu.Lock()
 	if pushHistory && a.Doc != nil {
 		a.History = append(a.History, a.Doc)
@@ -199,25 +284,19 @@ func (a *App) setDocumentInternal(d *doc.Document, pushHistory bool) {
 		a.History = nil
 	}
 	a.Doc = d
-	a.blockToEng = make(map[int]int)
-	var paras []string
-	var prot [][]engine.Interval
-	for i, b := range d.Blocks {
-		if b.Kind == doc.BlockParagraph || b.Kind == doc.BlockQuote || b.Kind == doc.BlockListItem {
-			a.blockToEng[i] = len(paras)
-			paras = append(paras, b.Text)
-			prot = append(prot, collectBlockProtectedRanges(b))
-		}
-	}
-	a.engDoc = engine.PrepareParagraphsWithProtected(paras, prot)
+	a.blockToEng = prep.BlockToEng
+	a.engDoc = prep.EngDoc
 	a.compKey = ""
-	a.composed = nil
+	a.composedCache = make(map[int]engine.ComposedParagraph)
 	a.alignedKey = ""
-	a.alignedCache = make(map[int][]StyledPiece)
-	a.scroll.Y = 0
-	a.scroll.X = 0
+	a.alignedCache = make(map[int]alignedCacheEntry)
+	a.tableSpansKey = ""
+	a.tableSpansCache = make(map[tableCellKey][]ui.Span)
+	a.tableLayoutCache = make(map[int]tableLayoutEntry)
+	a.tableScrolls = make(map[int]*ui.ScrollState)
+	a.imageCache = make(map[int]ui.ImageSource)
+	a.docList = ui.ListState{}
 	a.tocScroll.Y = 0
-	a.headingY = make(map[int]float32)
 	if len(d.Headings) > 0 {
 		a.currentCrumb = d.Headings[0].Breadcrumb
 		a.activeHeadingID = 1
@@ -260,16 +339,19 @@ func (a *App) clearDocumentLocked() {
 	a.History = nil
 	a.engDoc = nil
 	a.blockToEng = nil
-	a.composed = nil
+	a.composedCache = make(map[int]engine.ComposedParagraph)
 	a.compKey = ""
 	a.alignedKey = ""
-	a.alignedCache = make(map[int][]StyledPiece)
-	a.scroll.Y = 0
-	a.scroll.X = 0
+	a.alignedCache = make(map[int]alignedCacheEntry)
+	a.tableSpansKey = ""
+	a.tableSpansCache = make(map[tableCellKey][]ui.Span)
+	a.tableLayoutCache = make(map[int]tableLayoutEntry)
+	a.tableScrolls = make(map[int]*ui.ScrollState)
+	a.imageCache = make(map[int]ui.ImageSource)
+	a.docList = ui.ListState{}
 	a.tocScroll.Y = 0
 	a.tocPinned = false
 	a.tocHoverOpen = false
-	a.headingY = make(map[int]float32)
 	a.currentCrumb = ""
 	a.activeHeadingID = 0
 	a.statusBanner = ""
@@ -287,7 +369,7 @@ func (a *App) GoBack() bool {
 	prev := a.History[len(a.History)-1]
 	a.History = a.History[:len(a.History)-1]
 	a.mu.Unlock()
-	a.setDocumentInternal(prev, false)
+	a.setPreparedInternal(PrepareDocument(prev), false)
 	return true
 }
 
@@ -351,15 +433,16 @@ func (a *App) ensureComposed(columns int) {
 		return
 	}
 	key := fmt.Sprintf("%v|%d|%d", a.Prefs.Rapid, a.Prefs.Density, columns)
-	if a.compKey == key && a.composed != nil {
+	if a.compKey == key && a.composedCache != nil {
 		return
 	}
-	a.composed = a.engDoc.Compose(engine.ComposeOptions{
+	a.compKey = key
+	a.composedOpts = engine.ComposeOptions{
 		Rapid:   a.Prefs.Rapid,
 		Density: a.Prefs.Density,
 		Columns: columns,
-	})
-	a.compKey = key
+	}
+	a.composedCache = make(map[int]engine.ComposedParagraph)
 }
 
 func (a *App) activeFontStack() string {
@@ -394,6 +477,7 @@ func (a *App) View(c *ui.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	c.SetZoom(a.Prefs.UIZoomFactor())
 	a.handleShortcuts(c)
 
 	winW, winH := c.Size()
@@ -440,18 +524,22 @@ func (a *App) View(c *ui.Context) {
 	if a.tocWidth < 150 {
 		a.tocWidth = 216
 	}
-	maxTocW := winW - fullRailWidth - 48
+	// Keep TOC width safely bounded on narrow windows so it NEVER collides with top bar or crushes text.
+	maxTocW := winW - fullRailWidth - 200
 	if maxTocW > 460 {
 		maxTocW = 460
 	}
 	if maxTocW < 150 {
-		maxTocW = 150
+		maxTocW = max(132, winW*0.34)
 	}
 	if a.tocWidth > maxTocW {
 		a.tocWidth = maxTocW
 	}
 	if !a.hasTOC() {
 		a.tocPinned = false
+		a.tocHoverOpen = false
+	}
+	if c.Focused(a.urlHandle) {
 		a.tocHoverOpen = false
 	}
 
@@ -573,21 +661,6 @@ func (a *App) View(c *ui.Context) {
 	}
 	topBarAlpha := clamp01(root.AnimateTo("topBarAlpha", targetTopAlpha, ui.Smooth))
 
-	// Auto-expand top input width smoothly when entering a long URL or multiline text
-	isLongInput := strings.Contains(a.urlInput, "\n") || utf8.RuneCountInString(a.urlInput) >= 28
-	targetInputW := float32(360)
-	if isLongInput {
-		targetInputW = 540
-	}
-	maxAvailInputW := winW - 210
-	if maxAvailInputW < 220 {
-		maxAvailInputW = 220
-	}
-	if targetInputW > maxAvailInputW {
-		targetInputW = maxAvailInputW
-	}
-	inputBarW := root.AnimateTo("topInputW", targetInputW, ui.Smooth)
-
 	targetDockedW := float32(0)
 	if a.tocPinned && a.hasTOC() {
 		targetDockedW = a.tocWidth
@@ -597,32 +670,74 @@ func (a *App) View(c *ui.Context) {
 		dockedW = 0
 	}
 
+	// Left-side occupied width for top URL/paste bar:
+	// - When TOC is pinned: docked TOC sits at Left(railW), so left chrome spans railW + dockedW
+	//   (NEVER overlapping left control rail AND NEVER overlapping top URL/paste bar!).
+	// - When unpinned: reserve fullRailWidth when rail is open, else small margin.
+	pinnedTOCLeft := railW
+	leftChromeW := railW + dockedW
+	if !a.tocPinned {
+		leftChromeW = railW
+	}
+	topBarLeft := leftChromeW + 12
+	if topBarLeft < 76 && a.railShown {
+		topBarLeft = 76
+	}
+	rightPillReserve := float32(104)
+	if a.Doc != nil {
+		rightPillReserve = 82
+		if a.Doc.SourcePath != "" {
+			rightPillReserve = 188
+		}
+	}
+
+	// Auto-expand top input width smoothly inside the exact unobstructed horizontal span!
+	isLongInput := strings.Contains(a.urlInput, "\n") || utf8.RuneCountInString(a.urlInput) >= 28
+	targetInputW := float32(360)
+	if isLongInput {
+		targetInputW = 540
+	}
+	maxAvailInputW := winW - topBarLeft - rightPillReserve - 12
+	if maxAvailInputW < 160 {
+		maxAvailInputW = 160
+	}
+	if targetInputW > maxAvailInputW {
+		targetInputW = maxAvailInputW
+	}
+	inputBarW := root.AnimateTo("topInputW", targetInputW, ui.Smooth)
+	if inputBarW > maxAvailInputW {
+		inputBarW = maxAvailInputW
+	}
+
 	padX := float32(28)
 	if a.LookupMode {
 		padX = 24
 	}
-	availW := float64(winW-dockedW) - float64(2*padX)
-	if availW < 260 {
-		availW = 260
+	// CRITICAL PERF: Use stable targetDockedW (NOT animated dockedW) for layout & Core composition
+	// so opening/closing/sliding panels NEVER re-runs Core DP or flushes alignment caches mid-animation!
+	stableAvailW := float64(winW-targetDockedW) - float64(2*padX)
+	if stableAvailW < 220 {
+		stableAvailW = 220
 	}
-	lay := engine.Layout(availW, float64(a.Prefs.FontZoom), a.Prefs.EffectiveMeasure())
+	lay := engine.Layout(stableAvailW, float64(a.Prefs.FontZoom), a.Prefs.EffectiveMeasure())
 	a.ensureComposed(lay.Columns)
 
 	// Zero-shift sidebar geometry + docked Typora TOC clearance:
-	// - When TOC is pinned on the left, the reading viewport starts cleanly after dockedW so
-	//   the docked outline NEVER covers text.
-	// - When the remaining viewport is wide enough that the naturally centered text column starts
-	//   at or beyond fullRailWidth, the auto-hiding rail floats with 0.00px horizontal text drift.
 	colW := float32(lay.Column)
-	if maxInner := winW - dockedW - 2*padX; maxInner < colW {
+	if maxInner := winW - targetDockedW - 2*padX; maxInner < colW {
 		colW = maxInner
 	}
-	if colW < 0 {
-		colW = 0
+	if colW < 180 {
+		colW = max(120, winW-targetDockedW-2*padX)
 	}
 	naturalLeft := dockedW + (winW-dockedW-colW)/2
 	padLeft := dockedW + padX
-	if !a.tocPinned && naturalLeft < fullRailWidth {
+	if a.tocPinned && a.hasTOC() {
+		// When rail slides out while TOC is pinned, TOC glides to Left(railW); shift text cleanly if needed
+		if railW+dockedW+padX > padLeft {
+			padLeft = railW + dockedW + padX
+		}
+	} else if naturalLeft < fullRailWidth {
 		targetPadLeft := padX
 		if winW-fullRailWidth-padX <= colW {
 			targetPadLeft = fullRailWidth
@@ -640,16 +755,16 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	root.Children(func() {
-		// 1. Full-width main reading viewport (zero-shift fade mask + centered top bar overlay)
-		a.renderReadingViewport(c, pal, lay, colW, winH, topBarAlpha, padLeft, padX, dockedW, inputBarW, isLongInput)
+		// 1. Virtualized 120fps main reading viewport
+		a.renderReadingViewport(c, pal, lay, colW, winH, topBarAlpha, padLeft, padX, leftChromeW, topBarLeft, rightPillReserve, inputBarW, isLongInput)
 
-		// 2. Typora docked TOC sidebar (when pinned) — sits below the floating control rail
+		// 2. Typora docked TOC sidebar (glides to Left(railW) when rail reveals -> ZERO overlap with rail!)
 		if a.tocPinned && a.hasTOC() {
-			a.renderTOCPanel(c, pal, 0, winH, maxTocW, true)
+			a.renderTOCPanel(c, pal, pinnedTOCLeft, winH, maxTocW, true)
 		}
 
 		// 3. Auto-hiding, vertically scrollable macOS capsule rail floating on the left
-		a.renderControlRail(c, pal, railW, railAlpha, fullRailWidth)
+		a.renderControlRail(c, pal, railW, railAlpha, fullRailWidth, winH)
 
 		// 4. Floating hover-preview TOC card (when hovering the TOC button while unpinned)
 		if !a.tocPinned && a.tocHoverOpen && a.hasTOC() {
@@ -941,7 +1056,7 @@ func (a *App) renderCornerResizeGrip(c *ui.Context, pal Palette) {
 }
 
 // renderControlRail builds the auto-hiding, vertically scrollable macOS-native floating capsule rail.
-func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fullW float32) {
+func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fullW, winH float32) {
 	if railW <= 0.5 && !a.settingsOpen {
 		return
 	}
@@ -1082,10 +1197,17 @@ func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fu
 					}
 
 					ui.PopoverBase(c, settingsBtn, &a.settingsOpen, func(panel ui.Element) {
+						popMaxH := winH - 32
+						if popMaxH > 508 {
+							popMaxH = 508
+						}
+						if popMaxH < 220 {
+							popMaxH = 220
+						}
 						panel.AttachTo(settingsBtn, ui.AnchorRight, ui.AnchorLeft).
 							MarginLeft(12).
 							Width(264).
-							MaxHeight(508).
+							MaxHeight(popMaxH).
 							Radius(12).
 							Background(pal.PopoverBg).
 							Border(1, pal.PillBorder).
@@ -1093,7 +1215,7 @@ func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fu
 							Shadow(0, 12, 32, -4, ambientShadow).
 							InsetShadow(0, 1, 0, 0, insetHighlight).
 							Padding(12)
-						a.renderSettingsPopover(c, pal)
+						a.renderSettingsPopover(c, pal, popMaxH-24)
 					})
 					if !a.settingsOpen {
 						a.recordingHotkey = false
@@ -1181,7 +1303,7 @@ func (a *App) renderTOCPanel(c *ui.Context, pal Palette, railW, winH, maxTocW fl
 			Absolute().
 			Top(0).
 			Bottom(0).
-			Left(0).
+			Left(railW).
 			Width(a.tocWidth).
 			PaddingTop(topPad).
 			Background(pal.PageBg).
@@ -1299,13 +1421,7 @@ func (a *App) renderTOCPanel(c *ui.Context, pal Palette, railW, winH, maxTocW fl
 						if item.Clicked() {
 							a.activeHeadingID = hid
 							a.currentCrumb = h.Breadcrumb
-							if y, ok := a.headingY[hid]; ok {
-								target := y - 64
-								if target < 0 {
-									target = 0
-								}
-								a.scroll.Y = target
-							}
+							a.docList.ScrollTo(h.BlockIndex+1, ui.Start)
 							if !pinned {
 								a.tocHoverOpen = false
 							}
@@ -1406,125 +1522,171 @@ func (a *App) railIconBtn(c *ui.Context, label, tip string, pal Palette, size fl
 	}
 }
 
-// renderReadingViewport keeps the Scroll container permanently full-height at Y=0 so revealing
-// the centered top URL bar NEVER shifts a single pixel of text (at any scroll position!).
-// Instead, the top fade mask dynamically glides downward behind the appearing top bar!
-func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.LayoutSpec, colW, winH, topBarAlpha, padLeft, padRight, dockedW, inputBarW float32, isLongInput bool) {
-	prevCrumb := a.currentCrumb
-	a.updateCurrentHeading()
-
-	// Compute smooth GPU fade mask stops:
-	// - Resting (topBarAlpha=0): subtle fade from 0px..34px (or 42px..72px in Lookup mode below top pills)
-	// - Top bar visible (topBarAlpha=1): solid transparent from 0..42px behind the bar, fading in 42px..80px!
-	fadeColor := ui.RGB(0, 0, 0)
-	var fadeStops []ui.GradientStop
-	if a.LookupMode {
-		s0 := clampStop(34 / winH)
-		s1 := clampStop(64 / winH)
-		fadeStops = []ui.GradientStop{
-			{Color: ui.Transparent, At: 0.0},
-			{Color: ui.Transparent, At: s0},
-			{Color: fadeColor, At: s1},
-			{Color: fadeColor, At: 0.89},
-			{Color: ui.Transparent, At: 1.0},
-		}
-	} else {
-		solidTopPx := 40.0 * topBarAlpha
-		fadeEndPx := 34.0 + 44.0*topBarAlpha
-		s0 := clampStop(solidTopPx / winH)
-		s1 := clampStop(fadeEndPx / winH)
-		if s1 <= s0+0.01 {
-			s1 = clampStop(s0 + 0.05)
-		}
-		if s0 > 0.002 {
-			fadeStops = []ui.GradientStop{
-				{Color: ui.Transparent, At: 0.0},
-				{Color: ui.Transparent, At: s0},
-				{Color: fadeColor, At: s1},
-				{Color: fadeColor, At: 0.915},
-				{Color: ui.Transparent, At: 1.0},
-			}
-		} else {
-			fadeStops = []ui.GradientStop{
-				{Color: ui.Transparent, At: 0.0},
-				{Color: fadeColor, At: s1},
-				{Color: fadeColor, At: 0.915},
-				{Color: ui.Transparent, At: 1.0},
-			}
-		}
-	}
-
-	// Fixed, immutable PaddingTop -> text NEVER moves vertically when top bar reveals/hides!
+// renderReadingViewport uses MyGo's true virtualized ui.List so even 2,000-paragraph
+// books only build & lay out the ~8-14 blocks currently in view (locked 60-120fps!),
+// with lightweight top/bottom gradient edge strips instead of full-screen mask passes.
+func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.LayoutSpec, colW, winH, topBarAlpha, padLeft, padRight, leftChromeW, topBarLeft, rightPillReserve, inputBarW float32, isLongInput bool) {
 	const fixedPadTop = float32(62)
 	padTop := fixedPadTop
 	if a.LookupMode {
 		padTop = 52
 	}
+	paraGap := float32(lay.Size * lay.Paragraph * 0.88)
+	a.stickyTable = stickyTableBar{}
 
 	ui.Box(c).Fill().Children(func() {
-		scrollEl := ui.Scroll(c).
-			Fill().
-			TrackScroll(&a.scroll).
-			MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: fadeStops})
-		if sb := scrollEl.Bounds(); sb.H > 0 {
-			a.viewportTopY = sb.Y
-		}
-
-		scrollEl.Children(func() {
+		if a.Doc == nil || len(a.Doc.Blocks) == 0 {
 			ui.Column(c).
-				FillWidth().
+				Fill().
 				AlignItems(ui.Center).
 				PaddingTop(padTop).
-				PaddingBottom(110).
-				PaddingRight(padRight).
 				PaddingLeft(padLeft).
+				PaddingRight(padRight).
 				Children(func() {
-					col := ui.Column(c).
-						FillWidth().
-						MaxWidth(float32(lay.Column)).
-						Selectable().
-						Gap(float32(lay.Size * lay.Paragraph * 0.88))
-
+					col := ui.Column(c).FillWidth().MaxWidth(colW).Gap(12)
 					col.Children(func() {
 						if a.statusBanner != "" {
-							ui.Row(c).Padding(8, 12).Radius(8).Background(pal.AccentSoft).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, a.statusBanner).FontSize(12.5).TextColor(pal.Heading)
-								if ui.ButtonBase(c).Padding(2, 6).Radius(6).Cursor(ui.CursorPointer).Children(func() {
-									ui.Text(c, "×").FontSize(13).TextColor(pal.Breadcrumb)
-								}).Clicked() {
-									a.statusBanner = ""
-								}
+							a.renderStatusBanner(c, pal)
+						} else if !a.LookupMode {
+							ui.Box(c).FillWidth().PaddingTop(148).Center().Children(func() {
+								ui.Text(c, "拖入文件，或在上方输入网址、粘贴文本开始阅读").
+									FontSize(12).
+									FontWeight(400).
+									TextColor(pal.Breadcrumb.Alpha(0.72)).
+									TextAlign(ui.Center)
 							})
-						}
-
-						if a.Doc == nil || len(a.Doc.Blocks) == 0 {
-							if !a.LookupMode && a.statusBanner == "" {
-								ui.Box(c).FillWidth().PaddingTop(148).Center().Children(func() {
-									ui.Text(c, "拖入文件，或在上方输入网址、粘贴文本开始阅读").
-										FontSize(12).
-										FontWeight(400).
-										TextColor(pal.Breadcrumb.Alpha(0.72)).
-										TextAlign(ui.Center)
-								})
-							}
-							return
-						}
-
-						for idx, blk := range a.Doc.Blocks {
-							a.renderBlock(c, idx, blk, pal, lay, colW)
 						}
 					})
 					if b := col.Bounds(); b.W > 0 {
 						a.textColBounds = b
 					}
 				})
-		})
+		} else {
+			nBlocks := len(a.Doc.Blocks)
+			firstVisibleBlock := nBlocks
+			gotColBounds := false
+
+			ui.List(c, &a.docList, nBlocks+2, func(row int) {
+				if row == 0 {
+					// Top breathing spacer + optional status notice (row 0 keeps text Y immutable!)
+					if a.statusBanner != "" {
+						ui.Column(c).
+							FillWidth().
+							AlignItems(ui.Center).
+							PaddingTop(padTop).
+							PaddingBottom(12).
+							PaddingLeft(padLeft).
+							PaddingRight(padRight).
+							Children(func() {
+								ui.Box(c).FillWidth().MaxWidth(colW).Children(func() {
+									a.renderStatusBanner(c, pal)
+								})
+							})
+					} else {
+						ui.Box(c).FillWidth().Height(padTop)
+					}
+					return
+				}
+				if row == nBlocks+1 {
+					ui.Box(c).FillWidth().Height(110)
+					return
+				}
+
+				idx := row - 1
+				if idx < firstVisibleBlock {
+					firstVisibleBlock = idx
+				}
+				blk := a.Doc.Blocks[idx]
+				ui.Column(c).
+					FillWidth().
+					AlignItems(ui.Center).
+					PaddingLeft(padLeft).
+					PaddingRight(padRight).
+					PaddingBottom(paraGap).
+					Children(func() {
+						col := ui.Box(c).FillWidth().MaxWidth(colW).Selectable()
+						col.Children(func() {
+							a.renderBlock(c, idx, blk, pal, lay, colW, winH)
+						})
+						if !gotColBounds {
+							if b := col.Bounds(); b.W > 0 {
+								a.textColBounds = b
+								gotColBounds = true
+							}
+						}
+					})
+			}).Fill()
+
+			// Sync active TOC heading & top-left breadcrumb from the topmost visible block (O(log H), zero invalidate loop!)
+			if firstVisibleBlock < nBlocks && len(a.Doc.Headings) > 0 {
+				activeIdx := 0
+				for i, h := range a.Doc.Headings {
+					if h.BlockIndex <= firstVisibleBlock+1 {
+						activeIdx = i
+					} else {
+						break
+					}
+				}
+				a.activeHeadingID = activeIdx + 1
+				a.currentCrumb = a.Doc.Headings[activeIdx].Breadcrumb
+			}
+		}
+
+		// Ultra-lightweight GPU top & bottom edge fade strips (replaces expensive full-screen MaskLinearGradient!)
+		fadeLeft := leftChromeW
+		if !a.tocPinned {
+			fadeLeft = 0
+		}
+		topFadeH := float32(34)
+		if a.LookupMode {
+			topFadeH = 54
+		} else {
+			topFadeH = 34 + 34*topBarAlpha
+		}
+		solidStop := float32(0.0)
+		if a.LookupMode {
+			solidStop = 0.55
+		} else if topBarAlpha > 0.05 {
+			solidStop = 0.52 * topBarAlpha
+		}
+		topStops := []ui.GradientStop{
+			{Color: pal.PageBg, At: 0.0},
+			{Color: pal.PageBg.Alpha(0), At: 1.0},
+		}
+		if solidStop > 0.02 {
+			topStops = []ui.GradientStop{
+				{Color: pal.PageBg, At: 0.0},
+				{Color: pal.PageBg, At: solidStop},
+				{Color: pal.PageBg.Alpha(0), At: 1.0},
+			}
+		}
+		ui.Box(c).
+			Absolute().Top(0).Left(fadeLeft).Right(0).Height(topFadeH).
+			LinearGradient(ui.LinearGradient{Angle: 180, Stops: topStops}).
+			PassThrough()
+
+		ui.Box(c).
+			Absolute().Bottom(0).Left(fadeLeft).Right(0).Height(38).
+			LinearGradient(ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{Color: pal.PageBg.Alpha(0), At: 0.0},
+					{Color: pal.PageBg, At: 1.0},
+				},
+			}).
+			PassThrough()
+
+		if a.stickyTable.active && a.stickyTable.scroll != nil {
+			a.renderStickyTableScrollbar(c, pal, fadeLeft)
+		} else {
+			a.stickyTableDragging = false
+		}
 
 		// Top-left subtle H1/H2/H3 breadcrumb (ONLY when document has headings & top bar is hidden)
-		if !a.LookupMode && a.Doc != nil && len(a.Doc.Headings) > 0 && prevCrumb != "" && topBarAlpha < 0.5 {
-			ui.Text(c, prevCrumb).
-				Absolute().Top(14).Left(dockedW + 14).
-				MaxWidthPercent(62).
+		if !a.LookupMode && a.Doc != nil && len(a.Doc.Headings) > 0 && a.currentCrumb != "" && topBarAlpha < 0.5 {
+			ui.Text(c, a.currentCrumb).
+				Absolute().Top(14).Left(fadeLeft + 14).
+				MaxWidthPercent(60).
 				FontSize(12).
 				FontWeight(400).
 				TextColor(pal.Breadcrumb).
@@ -1533,7 +1695,7 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 				PassThrough()
 		}
 
-		// Centered auto-hiding top URL / multiline text composer overlay (ZERO text shift!)
+		// Centered auto-hiding top URL / multiline text composer overlay (strictly bounded within unobstructed span!)
 		if !a.LookupMode && topBarAlpha > 0.02 {
 			slideY := -10 * (1 - topBarAlpha)
 			hasText := strings.TrimSpace(a.urlInput) != ""
@@ -1542,18 +1704,16 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 				inputRadius = 12
 			}
 			bar := ui.Row(c).
-				Absolute().Top(10).Left(0).Right(0).
+				Absolute().Top(10).Left(topBarLeft).Right(rightPillReserve).
 				AlignItems(ui.Start).
 				Justify(ui.Center).
-				PaddingLeft(76).
-				PaddingRight(112).
 				Translate(0, slideY).
 				Opacity(topBarAlpha)
 			if topBarAlpha < 0.2 {
 				bar.IgnoreInput(true)
 			}
 			bar.Children(func() {
-				composer := ui.Row(c).Width(inputBarW).MaxWidthPercent(96).AlignItems(ui.End).Gap(6)
+				composer := ui.Row(c).Width(inputBarW).MaxWidthPercent(100).AlignItems(ui.End).Gap(6)
 				composer.Children(func() {
 					borderCol := pal.PillBorder
 					if c.Focused(a.urlHandle) {
@@ -1576,12 +1736,10 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 							if k.Key != ui.KeyEnter {
 								return false
 							}
-							// Cmd/Ctrl+Enter always submits immediately
 							if k.Mods&ui.Cmd != 0 || k.Mods&ui.Ctrl != 0 {
 								a.submitTopInput()
 								return true
 							}
-							// Plain Enter submits when input is a single-line URL; otherwise inserts a real newline!
 							if k.Mods == 0 {
 								tr := strings.TrimSpace(a.urlInput)
 								if !strings.ContainsAny(tr, "\r\n ") && (strings.HasPrefix(tr, "http://") || strings.HasPrefix(tr, "https://")) {
@@ -1593,7 +1751,6 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 						})
 					_ = inp
 
-					// Restrained monochrome circular SVG checkmark button (submit without pressing Enter)
 					confirmBtn := a.macPillChrome(ui.ButtonBase(c), pal).
 						Size(30, 30).
 						Center().
@@ -1621,10 +1778,17 @@ func (a *App) renderReadingViewport(c *ui.Context, pal Palette, lay engine.Layou
 			})
 		}
 	})
+}
 
-	if a.currentCrumb != prevCrumb {
-		c.Invalidate()
-	}
+func (a *App) renderStatusBanner(c *ui.Context, pal Palette) {
+	ui.Row(c).FillWidth().Padding(8, 12).Radius(8).Background(pal.AccentSoft).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.statusBanner).FontSize(12.5).TextColor(pal.Heading)
+		if ui.ButtonBase(c).Padding(2, 6).Radius(6).Cursor(ui.CursorPointer).Children(func() {
+			ui.Text(c, "×").FontSize(13).TextColor(pal.Breadcrumb)
+		}).Clicked() {
+			a.statusBanner = ""
+		}
+	})
 }
 
 func clampStop(v float32) float32 {
@@ -1695,10 +1859,10 @@ func (a *App) renderPiecesRichText(c *ui.Context, pieces []StyledPiece, baseSize
 				u := pc.Link
 				linkEl := ui.RichText(c, pc.Spans...).Cursor(ui.CursorPointer)
 				if linkEl.Clicked() {
-					if c.Modifiers()&ui.Cmd != 0 || a.CB.OnOpenLink == nil {
-						c.OpenURL(u)
-					} else {
+					if a.CB.OnOpenLink != nil {
 						go a.CB.OnOpenLink(u)
+					} else {
+						c.OpenURL(u)
 					}
 				}
 			}
@@ -1707,23 +1871,26 @@ func (a *App) renderPiecesRichText(c *ui.Context, pieces []StyledPiece, baseSize
 
 func (a *App) alignedPiecesForBlock(idx int, blk doc.Block, pal Palette, fontSize, lineH, track, blockW float32) []StyledPiece {
 	fontStack := a.activeFontStack()
-	cacheKey := fmt.Sprintf("%s|%.1f|%.1f|%.3f|%s|%v|%d|%d|%d|%d",
-		a.compKey, blockW, fontSize, track, fontStack, pal.Dark, a.Prefs.Contrast, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
+	// IMPORTANT: Do NOT include per-block width in the global cache key!
+	// Paragraphs, quotes, and list items have slightly different widths and must coexist
+	// in alignedCache without evicting each other every frame!
+	cacheKey := fmt.Sprintf("%s|%.1f|%.3f|%s|%v|%d|%d|%d|%d",
+		a.compKey, fontSize, track, fontStack, pal.Dark, a.Prefs.Contrast, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
 	if a.alignedKey != cacheKey || a.alignedCache == nil {
 		a.alignedKey = cacheKey
-		a.alignedCache = make(map[int][]StyledPiece)
+		a.alignedCache = make(map[int]alignedCacheEntry)
 	}
-	if cached, ok := a.alignedCache[idx]; ok {
-		return cached
+	if cached, ok := a.alignedCache[idx]; ok && math.Abs(float64(cached.width-blockW)) < 1.0 {
+		return cached.pieces
 	}
 	comp := a.composedForBlock(idx, blk.Text)
 	pieces := BuildRhythmicPieces(blk, comp, pal, a.Prefs.Rapid, fontSize)
 	pieces = OptimizePiecesAlignment(pieces, blockW, fontSize, lineH, track, fontStack)
-	a.alignedCache[idx] = pieces
+	a.alignedCache[idx] = alignedCacheEntry{width: blockW, pieces: pieces}
 	return pieces
 }
 
-func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, lay engine.LayoutSpec, colW float32) {
+func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, lay engine.LayoutSpec, colW, winH float32) {
 	baseSize := float32(lay.Size)
 	lineH := float32(lay.Leading)
 	track := float32(lay.Size * lay.Tracking)
@@ -1767,20 +1934,6 @@ func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, la
 				TextColor(pal.Heading).
 				Balance()
 		})
-
-		b := box.Bounds()
-		if b.H > 0 {
-			if blk.HeadingID > 0 {
-				if a.headingY == nil {
-					a.headingY = make(map[int]float32)
-				}
-				a.headingY[blk.HeadingID] = b.Y - a.viewportTopY + a.scroll.Y
-			}
-			if b.Y <= 104 && blk.HeadingID > 0 && blk.HeadingID <= len(a.Doc.Headings) {
-				a.currentCrumb = a.Doc.Headings[blk.HeadingID-1].Breadcrumb
-				a.activeHeadingID = blk.HeadingID
-			}
-		}
 
 	case doc.BlockParagraph:
 		pieces := a.alignedPiecesForBlock(idx, blk, pal, baseSize, lineH, track, colW)
@@ -1882,16 +2035,86 @@ func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, la
 			})
 
 	case doc.BlockTable:
-		a.renderTable(c, blk, pal, baseSize, float32(lay.Column))
+		a.renderTable(c, idx, blk, pal, baseSize, colW, winH)
 
 	case doc.BlockRule:
 		ui.Box(c).FillWidth().Height(1).MarginY(10).Background(pal.RuleColor)
+
+	case doc.BlockImage:
+		a.renderImageBlock(c, idx, blk, pal, colW)
 	}
 }
 
+func (a *App) renderImageBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, colW float32) {
+	if len(blk.ImageData) == 0 {
+		return
+	}
+	if a.imageCache == nil {
+		a.imageCache = make(map[int]ui.ImageSource)
+	}
+	src, ok := a.imageCache[idx]
+	if !ok {
+		decoded, err := ui.DecodeImage(blk.ImageData)
+		if err != nil {
+			a.imageCache[idx] = nil
+			return
+		}
+		src = decoded
+		a.imageCache[idx] = src
+	}
+	if src == nil {
+		return
+	}
+	iw, ih := ui.ImageSize(src)
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	drawW := iw
+	drawH := ih
+	maxW := colW
+	maxH := float32(520)
+	if maxW*0.85 < maxH {
+		maxH = max(240, maxW*0.85)
+	}
+	if drawW > maxW {
+		scale := maxW / drawW
+		drawW *= scale
+		drawH *= scale
+	}
+	if drawH > maxH {
+		scale := maxH / drawH
+		drawW *= scale
+		drawH *= scale
+	}
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Box(c).
+			Size(drawW, drawH).
+			Radius(8).
+			Border(1, pal.RuleColor).
+			Clip().
+			Children(func() {
+				ui.Image(c, src).Size(drawW, drawH)
+			})
+		if alt := strings.TrimSpace(blk.ImageAlt); alt != "" {
+			ui.Text(c, alt).FontSize(11.5).TextColor(pal.Breadcrumb).TextAlign(ui.Center)
+		}
+	})
+}
+
 func (a *App) composedForBlock(idx int, fallback string) engine.ComposedParagraph {
-	if engIdx, ok := a.blockToEng[idx]; ok && engIdx >= 0 && engIdx < len(a.composed) {
-		return a.composed[engIdx]
+	if engIdx, ok := a.blockToEng[idx]; ok && a.engDoc != nil {
+		if a.composedCache != nil {
+			if c, hit := a.composedCache[engIdx]; hit {
+				return c
+			}
+		}
+		if c, ok := a.engDoc.ComposeParagraph(engIdx, a.composedOpts); ok {
+			if a.composedCache == nil {
+				a.composedCache = make(map[int]engine.ComposedParagraph)
+			}
+			a.composedCache[engIdx] = c
+			return c
+		}
 	}
 	return engine.ComposedParagraph{
 		Text: fallback,
@@ -1899,7 +2122,195 @@ func (a *App) composedForBlock(idx int, fallback string) engine.ComposedParagrap
 	}
 }
 
-func (a *App) renderTable(c *ui.Context, blk doc.Block, pal Palette, baseSize float32, columnW float32) {
+func estimateCellEm(s string) float32 {
+	var em float32
+	for _, r := range s {
+		switch {
+		case r >= 0x2E80 && r <= 0x9FFF, r >= 0xF900 && r <= 0xFAFF, r >= 0xFF00 && r <= 0xFFEF:
+			em += 1.0
+		case unicode.IsUpper(r):
+			em += 0.72
+		default:
+			em += 0.54
+		}
+	}
+	return em
+}
+
+func cellNeedsRhythm(s string) bool {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) < 4 {
+		return false
+	}
+	for _, r := range s {
+		if unicode.In(r, unicode.Han, unicode.Latin) {
+			return true
+		}
+	}
+	return false
+}
+
+// computeTableColWidths computes content-aware column widths with per-column minimum
+// readability thresholds. When the minimum readable total exceeds availW, columns keep
+// their readable minimums and horizontal scrolling is activated instead of crushing text.
+func computeTableColWidths(blk doc.Block, colCount int, cellSize, availW float32) ([]float32, float32) {
+	minW := make([]float32, colCount)
+	prefW := make([]float32, colCount)
+	maxPrefCap := float32(math.Max(280, float64(availW)*0.52))
+
+	for ci := 0; ci < colCount; ci++ {
+		var headerEm float32
+		if ci < len(blk.Headers) {
+			headerEm = estimateCellEm(strings.TrimSpace(blk.Headers[ci]))
+		}
+		var ems []float32
+		var maxEm float32 = headerEm
+		for _, row := range blk.Rows {
+			if ci < len(row) {
+				e := estimateCellEm(strings.TrimSpace(row[ci]))
+				if e > 0 {
+					ems = append(ems, e)
+					if e > maxEm {
+						maxEm = e
+					}
+				}
+			}
+		}
+		p85Em := headerEm
+		if len(ems) > 0 {
+			sort.Slice(ems, func(i, j int) bool { return ems[i] < ems[j] })
+			idx85 := int(float64(len(ems)-1) * 0.85)
+			if ems[idx85] > p85Em {
+				p85Em = ems[idx85]
+			}
+		}
+
+		// Per-column minimum readable threshold calibrated by content length class
+		var mw float32
+		switch {
+		case maxEm <= 4.5:
+			mw = (maxEm + 2.2) * cellSize
+			if mw < 54 {
+				mw = 54
+			}
+			if mw > 96 {
+				mw = 96
+			}
+		case maxEm <= 12.0:
+			mw = (max(headerEm, p85Em) + 2.0) * cellSize
+			if mw < 88 {
+				mw = 88
+			}
+			if mw > 164 {
+				mw = 164
+			}
+		default:
+			// Long prose column: enforce readable floor (~12 full-width chars) so sentences never turn vertical
+			mw = cellSize * 12.5
+			if mw < 168 {
+				mw = 168
+			}
+			if mw > 224 {
+				mw = 224
+			}
+		}
+
+		pw := (max(headerEm, p85Em) + 2.6) * cellSize
+		if pw < mw {
+			pw = mw
+		}
+		if pw > maxPrefCap {
+			pw = maxPrefCap
+		}
+		minW[ci] = mw
+		prefW[ci] = pw
+	}
+
+	var sumMin, sumPref float32
+	for ci := 0; ci < colCount; ci++ {
+		sumMin += minW[ci]
+		sumPref += prefW[ci]
+	}
+
+	cols := make([]float32, colCount)
+	switch {
+	case sumPref <= availW:
+		// Comfortably fits: expand proportionally to fill availW cleanly
+		extra := availW - sumPref
+		for ci := 0; ci < colCount; ci++ {
+			share := float32(0)
+			if sumPref > 0 {
+				share = extra * (prefW[ci] / sumPref)
+			}
+			cols[ci] = prefW[ci] + share
+		}
+		return cols, availW
+
+	case sumMin <= availW:
+		// Fits without hurting readability: interpolate smoothly between minW and prefW
+		t := float32(0)
+		if sumPref > sumMin {
+			t = (availW - sumMin) / (sumPref - sumMin)
+		}
+		for ci := 0; ci < colCount; ci++ {
+			cols[ci] = minW[ci] + (prefW[ci]-minW[ci])*t
+		}
+		return cols, availW
+
+	default:
+		// Exceeds viewport width at readable minimums -> activate horizontal scroll with comfortable widths
+		var total float32
+		for ci := 0; ci < colCount; ci++ {
+			w := minW[ci] + (prefW[ci]-minW[ci])*0.35
+			if w > minW[ci]*1.25 {
+				w = minW[ci] * 1.25
+			}
+			cols[ci] = w
+			total += w
+		}
+		return cols, total
+	}
+}
+
+// tableNumRe matches numeric tokens (integers, decimals, percentages, ranges, dates, currency)
+// inside table cells so numbers remain clean and un-emphasized.
+var tableNumRe = regexp.MustCompile(`[¥$€£+-]?\d+(?:[.,:/\-–—]\d+)*%?`)
+
+func (a *App) tableCellSpans(blockIdx, ri, ci int, text string, colW, cellSize float32, pal Palette) []ui.Span {
+	key := fmt.Sprintf("%v|%v|%d|%d|%v|%d|%d|%d",
+		a.Prefs.Rapid, a.Prefs.TableRapid, a.Prefs.Density, a.Prefs.Contrast,
+		pal.Dark, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
+	if a.tableSpansKey != key || a.tableSpansCache == nil {
+		a.tableSpansKey = key
+		a.tableSpansCache = make(map[tableCellKey][]ui.Span)
+	}
+	ck := tableCellKey{block: blockIdx, row: ri, col: ci}
+	if cached, ok := a.tableSpansCache[ck]; ok {
+		return cached
+	}
+	cols := int(math.Max(10, float64(colW-22)/float64(cellSize)))
+	// Protect numeric tokens inside table cells so numbers are never emphasized.
+	var prot []engine.Interval
+	for _, loc := range tableNumRe.FindAllStringIndex(text, -1) {
+		prot = append(prot, engine.Interval{Start: loc[0], End: loc[1]})
+	}
+	comp := engine.PrepareParagraphsWithProtected([]string{text}, [][]engine.Interval{prot}).Compose(engine.ComposeOptions{
+		Rapid:   true,
+		Density: a.Prefs.Density,
+		Columns: cols,
+	})
+	var spans []ui.Span
+	if len(comp) > 0 {
+		blk := doc.Block{Kind: doc.BlockParagraph, Text: text}
+		spans = BuildRhythmicSpans(blk, comp[0], pal, true, cellSize)
+	} else {
+		spans = []ui.Span{{Text: text, Color: pal.Body, Weight: pal.BodyWeight}}
+	}
+	a.tableSpansCache[ck] = spans
+	return spans
+}
+
+func (a *App) renderTable(c *ui.Context, blockIdx int, blk doc.Block, pal Palette, baseSize float32, columnW, winH float32) {
 	colCount := len(blk.Headers)
 	for _, row := range blk.Rows {
 		if len(row) > colCount {
@@ -1914,21 +2325,81 @@ func (a *App) renderTable(c *ui.Context, blk doc.Block, pal Palette, baseSize fl
 	if cellSize < 13 {
 		cellSize = 13
 	}
-	minCellW := float32(108)
-	if colCount >= 6 {
-		minCellW = 94
+	availW := columnW - 2
+	if availW < 160 {
+		availW = 160
 	}
-	tableW := float32(colCount) * minCellW
-	if columnW-2 > tableW {
-		tableW = columnW - 2
-	}
-	colW := tableW / float32(colCount)
 
-	ui.ScrollHorizontal(c).
-		FillWidth().
-		Radius(6).
-		Border(1, pal.TableBorder).
-		Children(func() {
+	if a.tableLayoutCache == nil {
+		a.tableLayoutCache = make(map[int]tableLayoutEntry)
+	}
+	entry, ok := a.tableLayoutCache[blockIdx]
+	if !ok || math.Abs(float64(entry.availW-availW)) > 1.0 || math.Abs(float64(entry.cellSize-cellSize)) > 0.2 || len(entry.colW) != colCount {
+		colW, tableW := computeTableColWidths(blk, colCount, cellSize, availW)
+		entry = tableLayoutEntry{availW: availW, cellSize: cellSize, colW: colW, tableW: tableW}
+		a.tableLayoutCache[blockIdx] = entry
+	}
+	colWidths := entry.colW
+	tableW := entry.tableW
+	needsHScroll := tableW > availW+2
+
+	if a.tableScrolls == nil {
+		a.tableScrolls = make(map[int]*ui.ScrollState)
+	}
+	tScroll, ok := a.tableScrolls[blockIdx]
+	if !ok {
+		tScroll = &ui.ScrollState{}
+		a.tableScrolls[blockIdx] = tScroll
+	}
+
+	maxScrollX := tableW - availW
+	if maxScrollX < 0 {
+		maxScrollX = 0
+	}
+	nudgeScroll := func(dx float32) {
+		nx := tScroll.X + dx
+		if nx < 0 {
+			nx = 0
+		}
+		if nx > maxScrollX {
+			nx = maxScrollX
+		}
+		tScroll.X = nx
+	}
+
+	useTableRhythm := a.Prefs.Rapid && a.Prefs.TableRapid
+
+	wrap := ui.Box(c).Key(fmt.Sprintf("tbl-%d", blockIdx)).FillWidth().Radius(6).Border(1, pal.TableBorder)
+	if needsHScroll {
+		// Keyboard Left/Right support when focused/hovered on an overflowing table
+		wrap.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputKeyDown {
+				switch ev.Key {
+				case ui.KeyLeft:
+					nudgeScroll(-180)
+					return true
+				case ui.KeyRight:
+					nudgeScroll(180)
+					return true
+				}
+			}
+			return false
+		})
+	}
+
+	wrap.Children(func() {
+		scroller := ui.ScrollHorizontal(c).
+			FillWidth().
+			TrackScroll(tScroll).
+			ScrollbarStyle(ui.ScrollbarStyle{
+				TrackWidth: 10,
+				ThumbWidth: 6,
+				MinLength:  36,
+				Thumb:      pal.Breadcrumb.Alpha(0.32),
+				Hover:      pal.Breadcrumb.Alpha(0.58),
+				Active:     pal.Breadcrumb.Alpha(0.80),
+			})
+		scroller.Children(func() {
 			ui.Column(c).Width(tableW).Children(func() {
 				if len(blk.Headers) > 0 {
 					ui.Row(c).FillWidth().Background(pal.TableHeadBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.TableBorder).Children(func() {
@@ -1937,7 +2408,7 @@ func (a *App) renderTable(c *ui.Context, blk doc.Block, pal Palette, baseSize fl
 							if ci < len(blk.Headers) {
 								val = blk.Headers[ci]
 							}
-							cell := ui.Box(c).Width(colW).Padding(8, 12)
+							cell := ui.Box(c).Width(colWidths[ci]).Padding(8, 11)
 							if ci > 0 {
 								cell.BorderWidth(0, 0, 0, 1).BorderColor(pal.TableBorder)
 							}
@@ -1961,25 +2432,328 @@ func (a *App) renderTable(c *ui.Context, blk doc.Block, pal Palette, baseSize fl
 							if ci < len(row) {
 								val = row[ci]
 							}
-							cell := ui.Box(c).Width(colW).Padding(7, 12)
+							cw := colWidths[ci]
+							cell := ui.Box(c).Width(cw).Padding(7, 11)
 							if ci > 0 {
 								cell.BorderWidth(0, 0, 0, 1).BorderColor(pal.TableBorder)
 							}
 							cell.Children(func() {
-								ui.Text(c, val).FontSize(cellSize).TextColor(pal.Body).LineHeight(1.5)
+								// Header row (above) and first column (ci == 0 when multi-column) are never rhythmically marked;
+								// numbers inside remaining body cells are also protected from emphasis.
+								allowRhythm := useTableRhythm && (colCount == 1 || ci > 0) && cellNeedsRhythm(val)
+								if allowRhythm {
+									spans := a.tableCellSpans(blockIdx, ri, ci, val, cw, cellSize, pal)
+									ui.RichText(c, spans...).FontSize(cellSize).LineHeight(1.5).FontFeatures("chws", "tnum")
+								} else {
+									ui.Text(c, val).FontSize(cellSize).TextColor(pal.Body).LineHeight(1.5).FontFeatures("tnum")
+								}
 							})
 						}
 					})
 				}
 			})
 		})
+
+		// Track whether this overflowing table extends past the bottom of the viewport so we can
+		// dock a sticky horizontal scrollbar directly at the window bottom (no need to scroll down).
+		stickyActiveHere := false
+		if needsHScroll {
+			tb := wrap.Bounds()
+			if tb.H <= 0 {
+				c.Invalidate()
+			} else if tb.Y < winH-48 && tb.Y+tb.H > winH-24 {
+				visTop := tb.Y
+				if visTop < 48 {
+					visTop = 48
+				}
+				visBot := tb.Y + tb.H
+				if visBot > winH {
+					visBot = winH
+				}
+				span := visBot - visTop
+				if span > 0 && (!a.stickyTable.active || span >= a.stickyTable.visibleSpan) {
+					a.stickyTable = stickyTableBar{
+						active:      true,
+						blockIdx:    blockIdx,
+						left:        tb.X,
+						width:       tb.W,
+						availW:      availW,
+						tableW:      tableW,
+						visibleSpan: span,
+						scroll:      tScroll,
+					}
+				}
+				stickyActiveHere = true
+			}
+		}
+
+		// Subtle mouse-friendly horizontal nudge pills when table overflows and its own bottom is visible
+		if needsHScroll && !stickyActiveHere && wrap.Hovered() {
+			canLeft := tScroll.X > 1
+			canRight := tScroll.X < maxScrollX-1
+			if canLeft || canRight {
+				ui.Row(c).Absolute().Bottom(12).Right(8).Gap(4).Children(func() {
+					if canLeft {
+						lb := a.macPillChrome(ui.ButtonBase(c), pal).Size(24, 24).Center().Cursor(ui.CursorPointer).Label("向左滚动表格").Tooltip("向左滚动")
+						if lb.Hovered() {
+							lb.Background(pal.PillHover)
+						}
+						lb.Children(func() { ui.Text(c, "‹").FontSize(14).FontWeight(600).TextColor(pal.PillText) })
+						if lb.Clicked() {
+							nudgeScroll(-220)
+						}
+					}
+					if canRight {
+						rb := a.macPillChrome(ui.ButtonBase(c), pal).Size(24, 24).Center().Cursor(ui.CursorPointer).Label("向右滚动表格").Tooltip("向右滚动")
+						if rb.Hovered() {
+							rb.Background(pal.PillHover)
+						}
+						rb.Children(func() { ui.Text(c, "›").FontSize(14).FontWeight(600).TextColor(pal.PillText) })
+						if rb.Clicked() {
+							nudgeScroll(220)
+						}
+					}
+				})
+			}
+		}
+	})
+}
+
+// renderStickyTableScrollbar docks a clean monochrome macOS horizontal scrollbar at the
+// bottom of the viewport aligned with the active overflowing table, so users can scrub
+// wide tables immediately without scrolling down to the table's bottom edge.
+func (a *App) renderStickyTableScrollbar(c *ui.Context, pal Palette, fadeLeft float32) {
+	ov := a.stickyTable
+	if !ov.active || ov.scroll == nil || ov.tableW <= ov.availW+1 {
+		return
+	}
+	tScroll := ov.scroll
+	maxScrollX := tScroll.MaxX
+	if maxScrollX <= 0 {
+		maxScrollX = ov.tableW - ov.availW
+	}
+	if maxScrollX <= 0 {
+		return
+	}
+	if tScroll.X < 0 {
+		tScroll.X = 0
+	}
+	if tScroll.X > maxScrollX {
+		tScroll.X = maxScrollX
+	}
+
+	barLeft := ov.left
+	barW := ov.width
+	minLeft := fadeLeft + 8
+	if barLeft < minLeft {
+		barW -= minLeft - barLeft
+		barLeft = minLeft
+	}
+	if barW < 140 {
+		barW = 140
+	}
+
+	nudge := func(dx float32) {
+		nx := tScroll.X + dx
+		if nx < 0 {
+			nx = 0
+		}
+		if nx > maxScrollX {
+			nx = maxScrollX
+		}
+		tScroll.X = nx
+	}
+
+	bar := a.macPillChrome(ui.Row(c), pal).
+		Key(fmt.Sprintf("sticky-tbl-bar-%d", ov.blockIdx)).
+		Absolute().
+		Bottom(10).
+		Left(barLeft).
+		Width(barW).
+		Height(26).
+		Padding(0, 4).
+		AlignItems(ui.Center).
+		Gap(4).
+		Label("表格横向滚动条")
+
+	bar.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputScroll {
+			delta := ev.DX
+			if delta == 0 {
+				delta = ev.DY
+			}
+			if delta != 0 {
+				nudge(delta)
+				return true
+			}
+		}
+		return false
+	})
+
+	bar.Children(func() {
+		canLeft := tScroll.X > 1
+		canRight := tScroll.X < maxScrollX-1
+
+		// Left arrow
+		lb := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Shrink(0).Label("表格左移")
+		if canLeft {
+			lb.Cursor(ui.CursorPointer)
+			if lb.Hovered() {
+				lb.Background(pal.PillHover)
+			}
+		}
+		lb.Children(func() {
+			col := pal.PillText
+			if !canLeft {
+				col = pal.PillMuted.Alpha(0.35)
+			}
+			ui.Text(c, "‹").FontSize(14).FontWeight(600).TextColor(col)
+		})
+		if canLeft && lb.Clicked() {
+			nudge(-220)
+		}
+
+		// Interactive monochrome scrollbar track + proportional thumb
+		estTrackW := barW - 56
+		if estTrackW < 60 {
+			estTrackW = 60
+		}
+		track := ui.Box(c).
+			Key(fmt.Sprintf("sticky-tbl-track-%d", ov.blockIdx)).
+			Grow(1).
+			Height(20).
+			Justify(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label("表格横向滑块")
+
+		trackW := track.Bounds().W
+		if trackW <= 0 {
+			trackW = estTrackW
+		}
+		thumbW := trackW * (ov.availW / ov.tableW)
+		if thumbW < 36 {
+			thumbW = 36
+		}
+		if thumbW > trackW {
+			thumbW = trackW
+		}
+		travel := trackW - thumbW
+		thumbX := float32(0)
+		if travel > 0 {
+			thumbX = travel * (tScroll.X / maxScrollX)
+		}
+
+		// Capture pure scalar layout metrics for HandleInput — NEVER call ui.Element methods
+		// (like track.Bounds()) inside HandleInput, as MyGo dispatches input outside the build pass!
+		capTrackW := trackW
+		capThumbW := thumbW
+		capTravel := travel
+		capMaxX := maxScrollX
+		capBlock := ov.blockIdx
+
+		track.HandleInput(func(ev ui.InputEvent) bool {
+			if capTrackW <= 0 || capTravel <= 0 || capMaxX <= 0 {
+				return false
+			}
+			curX := capTravel * (tScroll.X / capMaxX)
+			if curX < 0 {
+				curX = 0
+			}
+			if curX > capTravel {
+				curX = capTravel
+			}
+
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				if ev.Button != 0 {
+					return false
+				}
+				if ev.X >= curX && ev.X <= curX+capThumbW {
+					a.stickyTableGrabOffset = ev.X - curX
+				} else {
+					a.stickyTableGrabOffset = capThumbW / 2
+					nx := ev.X - a.stickyTableGrabOffset
+					if nx < 0 {
+						nx = 0
+					}
+					if nx > capTravel {
+						nx = capTravel
+					}
+					tScroll.X = (nx / capTravel) * capMaxX
+				}
+				a.stickyTableDragging = true
+				a.stickyTableDragBlock = capBlock
+				return true
+			case ui.InputPointerMove:
+				if !a.stickyTableDragging || a.stickyTableDragBlock != capBlock {
+					return false
+				}
+				nx := ev.X - a.stickyTableGrabOffset
+				if nx < 0 {
+					nx = 0
+				}
+				if nx > capTravel {
+					nx = capTravel
+				}
+				tScroll.X = (nx / capTravel) * capMaxX
+				return true
+			case ui.InputPointerUp:
+				if a.stickyTableDragging && a.stickyTableDragBlock == capBlock {
+					a.stickyTableDragging = false
+					return true
+				}
+			}
+			return false
+		})
+
+		track.Children(func() {
+			ui.Box(c).FillWidth().Height(6).Radius(999).Background(pal.RuleColor.Alpha(0.75)).Children(func() {
+				thumbCol := pal.Breadcrumb.Alpha(0.46)
+				if a.stickyTableDragging && a.stickyTableDragBlock == ov.blockIdx {
+					thumbCol = pal.Heading.Alpha(0.82)
+				} else if track.Hovered() {
+					thumbCol = pal.Breadcrumb.Alpha(0.72)
+				}
+				ui.Box(c).
+					Absolute().
+					Top(0).
+					Left(thumbX).
+					Width(thumbW).
+					Height(6).
+					Radius(999).
+					Background(thumbCol)
+			})
+		})
+
+		// Right arrow
+		rb := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Shrink(0).Label("表格右移")
+		if canRight {
+			rb.Cursor(ui.CursorPointer)
+			if rb.Hovered() {
+				rb.Background(pal.PillHover)
+			}
+		}
+		rb.Children(func() {
+			col := pal.PillText
+			if !canRight {
+				col = pal.PillMuted.Alpha(0.35)
+			}
+			ui.Text(c, "›").FontSize(14).FontWeight(600).TextColor(col)
+		})
+		if canRight && rb.Clicked() {
+			nudge(220)
+		}
+	})
 }
 
 // renderSettingsPopover builds the pure monochrome minimal settings popover,
-// including customizable 3-tier weights (正文 / 过渡 / 强调) with defaults 300/500/700.
-func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
-	ui.Scroll(c).FillWidth().MaxHeight(484).Children(func() {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+// including global UI zoom and customizable 3-tier weights (正文 / 过渡 / 强调).
+func (a *App) renderSettingsPopover(c *ui.Context, pal Palette, scrollMaxH float32) {
+	if scrollMaxH < 180 {
+		scrollMaxH = 180
+	}
+	ui.Scroll(c).FillWidth().MaxHeight(scrollMaxH).Children(func() {
+		ui.Column(c).FillWidth().PaddingRight(8).Gap(8).Children(func() {
 			if !a.LookupMode {
 				if a.popActionBtn(c, "打开文件", pal, true) {
 					a.settingsOpen = false
@@ -1990,13 +2764,32 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
 				ui.Box(c).FillWidth().Height(1).Background(pal.RuleColor)
 			}
 
-			// Rapid reading toggle
+			// Rapid reading toggle + Table rhythmic cues toggle (default on; grays out when main switch is off)
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "节律提示").FontSize(12.5).FontWeight(500).TextColor(pal.Heading)
+				ui.Text(c, "Rhythmic Reading").FontSize(12.5).FontWeight(500).TextColor(pal.Heading)
 				rapid := a.Prefs.Rapid
 				if ui.Switch(c, &rapid).Changed() {
 					a.Prefs.Rapid = rapid
 					a.compKey = ""
+					a.tableSpansKey = ""
+					a.savePrefs()
+				}
+			})
+			tblRow := ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center)
+			if !a.Prefs.Rapid {
+				tblRow.Opacity(0.38).IgnoreInput(true)
+			}
+			tblRow.Children(func() {
+				labelCol := pal.Heading
+				if !a.Prefs.Rapid {
+					labelCol = pal.PillMuted
+				}
+				ui.Text(c, "表格 Rhythmic").FontSize(12.5).FontWeight(500).TextColor(labelCol)
+				tblRapid := a.Prefs.Rapid && a.Prefs.TableRapid
+				sw := ui.Switch(c, &tblRapid).Disabled(!a.Prefs.Rapid)
+				if a.Prefs.Rapid && sw.Changed() {
+					a.Prefs.TableRapid = tblRapid
+					a.tableSpansKey = ""
 					a.savePrefs()
 				}
 			})
@@ -2007,6 +2800,78 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
 			}, a.Prefs.Theme, func(id string) {
 				a.Prefs.Theme = id
 				a.savePrefs()
+			})
+
+			// Global UI zoom (75%..175%, 5% step, native GPU scale via c.SetZoom)
+			ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "界面缩放").FontSize(12).FontWeight(500).TextColor(pal.Breadcrumb)
+					rst := ui.ButtonBase(c).Padding(2, 6).Radius(999).Cursor(ui.CursorPointer).Label("重置缩放")
+					if rst.Hovered() {
+						rst.Background(pal.PillHover)
+					}
+					rstCol := pal.Breadcrumb
+					if a.Prefs.UIZoom != prefs.DefaultUIZoom {
+						rstCol = pal.Heading
+					}
+					rst.Children(func() {
+						ui.Text(c, "默认").FontSize(11.5).TextColor(rstCol)
+					})
+					if rst.Clicked() {
+						a.setUIZoom(prefs.DefaultUIZoom)
+					}
+				})
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					zv := float64(a.Prefs.UIZoom)
+					sl := ui.Slider(c, &zv, float64(prefs.MinUIZoom), float64(prefs.MaxUIZoom)).Grow(1).Label("界面缩放")
+					if sl.Changed() {
+						a.setUIZoom(int(math.Round(zv/float64(prefs.UIZoomStep))) * prefs.UIZoomStep)
+					}
+
+					minus := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Background(pal.PillHover).Border(1, pal.PillBorder).Label("缩小界面")
+					if a.Prefs.UIZoom > prefs.MinUIZoom {
+						minus.Cursor(ui.CursorPointer)
+						if minus.Hovered() {
+							minus.Background(pal.PillActive)
+						}
+					}
+					minus.Children(func() {
+						col := pal.Heading
+						if a.Prefs.UIZoom <= prefs.MinUIZoom {
+							col = pal.PillMuted.Alpha(0.35)
+						}
+						ui.Text(c, "−").FontSize(13).FontWeight(500).TextColor(col)
+					})
+					if a.Prefs.UIZoom > prefs.MinUIZoom && minus.Clicked() {
+						a.setUIZoom(a.Prefs.UIZoom - prefs.UIZoomStep)
+					}
+
+					ui.Text(c, fmt.Sprintf("%d%%", a.Prefs.UIZoom)).
+						Width(34).
+						FontSize(11.5).
+						FontWeight(500).
+						TextColor(pal.Heading).
+						TextAlign(ui.Center).
+						FontFeatures("tnum")
+
+					plus := ui.ButtonBase(c).Size(20, 20).Radius(999).Center().Background(pal.PillHover).Border(1, pal.PillBorder).Label("放大界面")
+					if a.Prefs.UIZoom < prefs.MaxUIZoom {
+						plus.Cursor(ui.CursorPointer)
+						if plus.Hovered() {
+							plus.Background(pal.PillActive)
+						}
+					}
+					plus.Children(func() {
+						col := pal.Heading
+						if a.Prefs.UIZoom >= prefs.MaxUIZoom {
+							col = pal.PillMuted.Alpha(0.35)
+						}
+						ui.Text(c, "+").FontSize(13).FontWeight(500).TextColor(col)
+					})
+					if a.Prefs.UIZoom < prefs.MaxUIZoom && plus.Clicked() {
+						a.setUIZoom(a.Prefs.UIZoom + prefs.UIZoomStep)
+					}
+				})
 			})
 
 			// Line width selector: Auto (max 44 on large screens) / 28 / 38 / 48 (recommended max) / Full + free custom slider (20..80)
@@ -2195,6 +3060,21 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette) {
 			})
 		})
 	})
+}
+
+func (a *App) setUIZoom(raw int) {
+	snapped := int(math.Round(float64(raw)/float64(prefs.UIZoomStep))) * prefs.UIZoomStep
+	if snapped < prefs.MinUIZoom {
+		snapped = prefs.MinUIZoom
+	} else if snapped > prefs.MaxUIZoom {
+		snapped = prefs.MaxUIZoom
+	}
+	if a.Prefs.UIZoom == snapped {
+		return
+	}
+	a.Prefs.UIZoom = snapped
+	a.Prefs.Clamp()
+	a.savePrefs()
 }
 
 func (a *App) setWeight(tier string, raw int) {

@@ -18,8 +18,10 @@ func ParseDocx(data []byte, title string) (*Document, error) {
 		return nil, fmt.Errorf("无法打开 Word 文件（仅支持 .docx 格式）: %w", err)
 	}
 
-	var docXML, stylesXML []byte
+	var docXML, stylesXML, relsXML []byte
+	files := make(map[string]*zip.File, len(zr.File))
 	for _, f := range zr.File {
+		files[f.Name] = f
 		switch f.Name {
 		case "word/document.xml":
 			docXML, err = readZipFile(f)
@@ -28,6 +30,8 @@ func ParseDocx(data []byte, title string) (*Document, error) {
 			}
 		case "word/styles.xml":
 			stylesXML, _ = readZipFile(f)
+		case "word/_rels/document.xml.rels":
+			relsXML, _ = readZipFile(f)
 		}
 	}
 	if len(docXML) == 0 {
@@ -35,11 +39,18 @@ func ParseDocx(data []byte, title string) (*Document, error) {
 	}
 
 	headingStyles := parseDocxHeadingStyles(stylesXML)
+	rels := map[string]string{}
+	if len(relsXML) > 0 {
+		rels = parseGenericOOXMLRels(relsXML, "word")
+	}
 
 	d := &Document{
 		Title:  title,
 		Format: "docx",
 	}
+
+	const maxDocxImages = 60
+	imageCount := 0
 
 	dec := xml.NewDecoder(bytes.NewReader(docXML))
 	inBody := false
@@ -64,9 +75,24 @@ func ParseDocx(data []byte, title string) (*Document, error) {
 		}
 		switch se.Name.Local {
 		case "p":
-			blk, ok := parseDocxParagraph(dec, headingStyles)
+			blk, imgRids, ok := parseDocxParagraph(dec, headingStyles, rels)
 			if ok {
 				d.Blocks = append(d.Blocks, blk)
+			}
+			for _, rid := range imgRids {
+				if imageCount >= maxDocxImages {
+					break
+				}
+				target, exists := rels[rid]
+				if !exists || !isSupportedImageExt(target) {
+					continue
+				}
+				if mf, exists := files[target]; exists {
+					if imgBytes, err := readZipFile(mf); err == nil && len(imgBytes) > 32 && len(imgBytes) <= 12<<20 {
+						d.Blocks = append(d.Blocks, Block{Kind: BlockImage, ImageData: imgBytes})
+						imageCount++
+					}
+				}
 			}
 		case "tbl":
 			blk, ok := parseDocxTable(dec)
@@ -168,17 +194,20 @@ func attrVal(attrs []xml.Attr, local string) string {
 	return ""
 }
 
-func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, bool) {
+func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int, rels map[string]string) (Block, []string, bool) {
 	depth := 1
 	var (
 		headingLevel int
+		isQuote      bool
 		isList       bool
 		listDepth    int
 		inRun        bool
 		inRunPr      bool
 		curBold      bool
 		curItalic    bool
+		curLink      string
 		inlines      []Inline
+		imgRids      []string
 		plain        strings.Builder
 	)
 
@@ -193,10 +222,13 @@ func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, 
 			switch t.Name.Local {
 			case "pStyle":
 				val := attrVal(t.Attr, "val")
+				lower := strings.ToLower(val)
 				if lvl, ok := headingStyles[val]; ok {
 					headingLevel = lvl
-				} else if lvl := headingLevelFromName(strings.ToLower(val)); lvl > 0 {
+				} else if lvl := headingLevelFromName(lower); lvl > 0 {
 					headingLevel = lvl
+				} else if strings.Contains(lower, "quote") || strings.Contains(lower, "引文") {
+					isQuote = true
 				}
 			case "outlineLvl":
 				if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil && v >= 0 && v < 6 && headingLevel == 0 {
@@ -207,6 +239,16 @@ func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, 
 			case "ilvl":
 				if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil && v >= 0 {
 					listDepth = v
+				}
+			case "hyperlink":
+				if rid := attrVal(t.Attr, "id"); rid != "" {
+					if u, ok := rels[rid]; ok && (strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")) {
+						curLink = u
+					}
+				}
+			case "blip":
+				if rid := attrVal(t.Attr, "embed"); rid != "" {
+					imgRids = append(imgRids, rid)
 				}
 			case "r":
 				inRun = true
@@ -229,7 +271,7 @@ func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, 
 					if err := dec.DecodeElement(&s, &t); err == nil {
 						depth-- // DecodeElement consumed matching EndElement
 						if s != "" {
-							inlines = append(inlines, Inline{Text: s, Bold: curBold, Italic: curItalic})
+							inlines = append(inlines, Inline{Text: s, Bold: curBold, Italic: curItalic, Link: curLink})
 							plain.WriteString(s)
 						}
 					}
@@ -248,6 +290,8 @@ func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, 
 		case xml.EndElement:
 			depth--
 			switch t.Name.Local {
+			case "hyperlink":
+				curLink = ""
 			case "r":
 				inRun = false
 				inRunPr = false
@@ -259,16 +303,19 @@ func parseDocxParagraph(dec *xml.Decoder, headingStyles map[string]int) (Block, 
 
 	txt := strings.TrimSpace(plain.String())
 	if txt == "" {
-		return Block{}, false
+		return Block{}, imgRids, false
 	}
 	inlines = trimInlines(inlines)
 	if headingLevel > 0 {
-		return Block{Kind: BlockHeading, Level: headingLevel, Text: txt, Inlines: inlines}, true
+		return Block{Kind: BlockHeading, Level: headingLevel, Text: txt, Inlines: inlines}, imgRids, true
+	}
+	if isQuote {
+		return Block{Kind: BlockQuote, Text: txt, Inlines: inlines}, imgRids, true
 	}
 	if isList {
-		return Block{Kind: BlockListItem, Level: listDepth, Text: txt, Inlines: inlines}, true
+		return Block{Kind: BlockListItem, Level: listDepth, Text: txt, Inlines: inlines}, imgRids, true
 	}
-	return Block{Kind: BlockParagraph, Text: txt, Inlines: inlines}, true
+	return Block{Kind: BlockParagraph, Text: txt, Inlines: inlines}, imgRids, true
 }
 
 func parseDocxTable(dec *xml.Decoder) (Block, bool) {

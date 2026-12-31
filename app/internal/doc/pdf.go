@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"math"
 	"sort"
@@ -40,6 +44,9 @@ func ParsePDF(data []byte, title string) (res *Document, retErr error) {
 
 	numPages := r.NumPage()
 	extractedChars := 0
+	extractedImgs := 0
+	const maxPDFImages = 48
+
 	for p := 1; p <= numPages; p++ {
 		page := r.Page(p)
 		if page.V.IsNull() {
@@ -47,7 +54,11 @@ func ParsePDF(data []byte, title string) (res *Document, retErr error) {
 		}
 		txt := normalizePDFRadicals(extractPageText(page))
 		txt = strings.TrimSpace(txt)
-		if txt == "" {
+		var pageImgs [][]byte
+		if extractedImgs < maxPDFImages {
+			pageImgs = extractPageImages(page, maxPDFImages-extractedImgs)
+		}
+		if txt == "" && len(pageImgs) == 0 {
 			continue
 		}
 		extractedChars += utf8.RuneCountInString(txt)
@@ -58,25 +69,167 @@ func ParsePDF(data []byte, title string) (res *Document, retErr error) {
 				Text:  fmt.Sprintf("第 %d 页", p),
 			})
 		}
-		paras := reflowPDFText(txt)
-		for _, para := range paras {
-			rl := utf8.RuneCountInString(para)
-			if rl <= 36 && (txtChapterRe.MatchString(para) || txtSectionRe.MatchString(para)) {
-				d.Blocks = append(d.Blocks, Block{Kind: BlockHeading, Level: 1, Text: para})
-			} else {
-				d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: para})
+		if txt != "" {
+			paras := reflowPDFText(txt)
+			for _, para := range paras {
+				rl := utf8.RuneCountInString(para)
+				if rl <= 36 && (txtChapterRe.MatchString(para) || txtSectionRe.MatchString(para)) {
+					d.Blocks = append(d.Blocks, Block{Kind: BlockHeading, Level: 1, Text: para})
+				} else {
+					d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: para})
+				}
 			}
+		}
+		for _, imgBytes := range pageImgs {
+			d.Blocks = append(d.Blocks, Block{
+				Kind:      BlockImage,
+				ImageData: imgBytes,
+			})
+			extractedImgs++
 		}
 	}
 
-	if extractedChars == 0 {
+	if extractedChars == 0 && extractedImgs == 0 {
 		d.Blocks = append(d.Blocks, Block{
 			Kind: BlockQuote,
-			Text: "此 PDF 未包含可提取的纯文本（可能是扫描件或纯图像 PDF）。建议先使用 OCR 转为 Markdown 或 TXT 后再导入阅读。",
+			Text: "此 PDF 未包含可提取的文本或兼容图像。建议先使用 OCR 转为 Markdown 或 TXT 后再导入阅读。",
 		})
 	}
 	d.BuildOutline()
 	return d, nil
+}
+
+// extractPageImages extracts embedded JPEG (/DCTDecode) and Flate/raw RGB/Grayscale
+// XObject images directly from a PDF page in pure Go, skipping tiny masks/icons.
+func extractPageImages(page pdf.Page, limit int) [][]byte {
+	if limit <= 0 {
+		return nil
+	}
+	xobjs := page.V.Key("Resources").Key("XObject")
+	if xobjs.Kind() != pdf.Dict {
+		return nil
+	}
+	keys := xobjs.Keys()
+	sort.Strings(keys)
+
+	var out [][]byte
+	for _, name := range keys {
+		if len(out) >= limit {
+			break
+		}
+		obj := xobjs.Key(name)
+		if obj.Kind() != pdf.Stream {
+			continue
+		}
+		if obj.Key("Subtype").Name() != "Image" {
+			continue
+		}
+		// Skip transparency masks (SMask / ImageMask)
+		if obj.Key("ImageMask").Bool() {
+			continue
+		}
+		w := int(obj.Key("Width").Int64())
+		h := int(obj.Key("Height").Int64())
+		if w < 48 || h < 48 || w > 6000 || h > 6000 {
+			continue
+		}
+		if encoded := decodePDFImageStream(obj, w, h); len(encoded) > 0 {
+			out = append(out, encoded)
+		}
+	}
+	return out
+}
+
+func pdfStreamFilters(obj pdf.Value) []string {
+	f := obj.Key("Filter")
+	switch f.Kind() {
+	case pdf.Name:
+		return []string{f.Name()}
+	case pdf.Array:
+		out := make([]string, 0, f.Len())
+		for i := 0; i < f.Len(); i++ {
+			if n := f.Index(i).Name(); n != "" {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func decodePDFImageStream(obj pdf.Value, w, h int) []byte {
+	filters := pdfStreamFilters(obj)
+	rd := obj.Reader()
+	if rd == nil {
+		return nil
+	}
+	defer rd.Close()
+	raw, err := io.ReadAll(io.LimitReader(rd, 16<<20))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+
+	// Case 1: JPEG (/DCTDecode) — raw bytes are directly valid JPEG
+	for _, flt := range filters {
+		if flt == "DCTDecode" {
+			if _, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
+				return raw
+			}
+			return nil
+		}
+	}
+
+	// Case 2: Raw or Flate-decompressed 8-bit RGB / Grayscale / CMYK pixel buffer
+	bpc := int(obj.Key("BitsPerComponent").Int64())
+	if bpc == 0 {
+		bpc = 8
+	}
+	if bpc != 8 {
+		return nil
+	}
+
+	cs := obj.Key("ColorSpace")
+	csName := cs.Name()
+	if csName == "" && cs.Kind() == pdf.Array && cs.Len() > 0 {
+		csName = cs.Index(0).Name()
+	}
+
+	var img image.Image
+	switch {
+	case (csName == "DeviceRGB" || csName == "ICCBased") && len(raw) >= w*h*3:
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		p := 0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				rgba.SetRGBA(x, y, color.RGBA{R: raw[p], G: raw[p+1], B: raw[p+2], A: 255})
+				p += 3
+			}
+		}
+		img = rgba
+	case csName == "DeviceGray" && len(raw) >= w*h:
+		gray := image.NewGray(image.Rect(0, 0, w, h))
+		copy(gray.Pix, raw[:w*h])
+		img = gray
+	case csName == "DeviceCMYK" && len(raw) >= w*h*4:
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		p := 0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				r, g, b := color.CMYKToRGB(raw[p], raw[p+1], raw[p+2], raw[p+3])
+				rgba.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+				p += 4
+			}
+		}
+		img = rgba
+	default:
+		return nil
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 type pdfSpan struct {

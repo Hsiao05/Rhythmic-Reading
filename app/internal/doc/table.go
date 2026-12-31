@@ -332,10 +332,24 @@ func parseXLSXWorksheet(raw []byte, shared []string) [][]string {
 				inInlineT = false
 			case "c":
 				inCell = false
-				v := valBuf.String()
-				if cellType == "s" {
-					if idx, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && idx >= 0 && idx < len(shared) {
+				v := strings.TrimSpace(valBuf.String())
+				switch cellType {
+				case "s":
+					if idx, err := strconv.Atoi(v); err == nil && idx >= 0 && idx < len(shared) {
 						v = shared[idx]
+					}
+				case "b":
+					if v == "1" {
+						v = "TRUE"
+					} else if v == "0" {
+						v = "FALSE"
+					}
+				default:
+					// Clean floating-point noise like 12.300000000000001
+					if cellType == "" && strings.Contains(v, ".") && len(v) > 12 {
+						if fv, err := strconv.ParseFloat(v, 64); err == nil {
+							v = strconv.FormatFloat(fv, 'f', -1, 64)
+						}
 					}
 				}
 				colIdx := colIndexFromRef(cellRef)

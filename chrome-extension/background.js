@@ -7,6 +7,9 @@ const DEFAULT_SETTINGS = {
   weightMinor: 500,   // 100..900
   weightLead: 700,    // 100..900
   fontMode: 'page',   // 'page' | 'sans' | 'serif'
+  sansFont: '',       // custom sans font family (empty = Noto Sans SC)
+  serifFont: '',      // custom serif font family (empty = Noto Serif SC)
+  tableRapid: true,   // 表格 Rhythmic (default on)
   monoLinks: true,
   muteCitations: true,
   autoHosts: {}       // hostname -> true

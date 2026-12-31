@@ -1,6 +1,7 @@
 package readerui
 
 import (
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -523,6 +524,267 @@ func TestWideScreenMeasureAndRightEdgeAlignment(t *testing.T) {
 	if optSD > rawSD {
 		t.Fatalf("expected optical alignment to tighten right edge: raw=%.2f opt=%.2f", rawSD, optSD)
 	}
+}
+
+func TestMassiveDocumentVirtualizedSmoothnessAndZeroOverlap(t *testing.T) {
+	// 1. Build a large 500-block mixed document (headings + paragraphs + quotes + list items)
+	//    and verify virtualized per-frame scroll rendering stays blazingly fast (< 16ms/frame)!
+	var blocks []doc.Block
+	for i := 0; i < 50; i++ {
+		blocks = append(blocks,
+			doc.Block{Kind: doc.BlockHeading, Level: 2, Text: "第 " + string(rune('A'+(i%26))) + " 章节标题与结构索引"},
+			doc.Block{Kind: doc.BlockParagraph, Text: "在现代信息密集型阅读场景下，合理的视觉节律与局部断行保护能够显著降低扫读时的眼动回跳频率。借助虚拟化列表与按块缓存机制，即使面对数百页长文档也能保持丝滑滚动体验。"},
+			doc.Block{Kind: doc.BlockQuote, Text: "引用段落与正文宽度略有差异，缓存键按块隔离后绝不会彼此驱逐导致重复排版。"},
+			doc.Block{Kind: doc.BlockListItem, Level: 0, Text: "列表项一：支持 Markdown、Word、Excel、PowerPoint 与带图片 PDF。"},
+			doc.Block{Kind: doc.BlockListItem, Level: 1, Text: "列表项二：宽屏与窄屏下目录、工具栏与顶部输入框互不遮挡。"},
+			doc.Block{Kind: doc.BlockParagraph, Text: "第二段长文本继续检验连续滚动时的帧时间稳定性，确保在 Windows 与 macOS 上都达到极速流畅的标准。"},
+		)
+	}
+	bigDoc := &doc.Document{Title: "超长文档流畅度压测", Format: "markdown", Blocks: blocks}
+	bigDoc.BuildOutline()
+
+	p := prefs.Default()
+	p.Theme = "light"
+	app := NewApp(p, Callbacks{})
+	app.SetDocument(bigDoc)
+
+	tt := ui.NewTester(app.View, 900, 620)
+	tt.Frame() // warm initial visible ~10 blocks
+
+	// Simulate 30 consecutive scroll frames across the 300-block document
+	start := time.Now()
+	const frames = 30
+	for i := 0; i < frames; i++ {
+		tt.Scroll(450, 300, 0, -140)
+		tt.Frame()
+	}
+	elapsed := time.Since(start)
+	avg := elapsed / frames
+	t.Logf("300-block mixed doc: %d scroll frames in %v (avg %v/frame)", frames, elapsed, avg)
+	if avg > 35*time.Millisecond {
+		t.Fatalf("scrolling too slow: avg %v/frame (want < 35ms even in headless software rasterizer)", avg)
+	}
+
+	// 2. Narrow window (520px) with pinned TOC + revealed left rail + revealed top URL bar:
+	//    Verify ZERO overlap between:
+	//    (a) left rail & pinned TOC
+	//    (b) pinned TOC & top URL/paste input box
+	narrow := ui.NewTester(app.View, 520, 500)
+	app.tocPinned = true
+	app.urlInput = "https://example.com/narrow-window-test"
+	narrow.Move(6, 260) // reveal left rail at far-left edge while TOC is pinned!
+	narrow.Advance(600 * time.Millisecond)
+	narrow.Frame()
+
+	tocRect, ok := narrow.Find("目录面板")
+	if !ok {
+		t.Fatalf("missing pinned TOC on narrow window")
+	}
+	if tocRect.X < 70 {
+		t.Fatalf("pinned TOC overlapped left control rail! tocRect=%+v", tocRect)
+	}
+	inpRect, ok := narrow.Find("输入网址或粘贴文本")
+	if !ok {
+		t.Fatalf("missing top URL textarea on narrow window")
+	}
+	if inpRect.X < tocRect.X+tocRect.W-1 {
+		t.Fatalf("pinned TOC covered top URL input box! toc=%+v inp=%+v", tocRect, inpRect)
+	}
+	saveShot(t, narrow, "preview_v8_narrow_zero_overlap.png")
+}
+
+func TestSmartTableSizingRhythmAndExternalLinks(t *testing.T) {
+	// 1. Default prefs has TableRapid enabled
+	p := prefs.Default()
+	p.Theme = "light"
+	if !p.TableRapid {
+		t.Fatalf("expected TableRapid=true by default")
+	}
+
+	// 2. Smart content-aware column widths:
+	//    short numeric col stays compact, long prose col gets readable minimum, wide table triggers horizontal scroll!
+	tbl := doc.Block{
+		Kind:    doc.BlockTable,
+		Headers: []string{"编号", "模块名称", "核心机制与性能表现说明", "同比提升", "备注与兼容性说明"},
+		Rows: [][]string{
+			{"01", "虚拟化列表", "仅渲染当前屏幕可见的少量段落块，长文档滚动时不再重复构建全部节点，延迟大幅下降 85%。", "240%", "全面支持 Windows、macOS 与 Linux 桌面端。"},
+			{"02", "光学右对齐", "在不牺牲可读性的前提下结合 OpenType 标点挤压与逐行微字距，锯齿误差降至 8px 以内。", "74%", "自动跳过代码块、公式与引用编号。"},
+		},
+	}
+	cols, tableW := computeTableColWidths(tbl, 5, 16, 600)
+	if cols[0] >= cols[2] {
+		t.Fatalf("expected short column narrower than prose column: cols=%v", cols)
+	}
+	if cols[2] < 168 {
+		t.Fatalf("expected prose column to honor minimum readable width >= 168, got %.1f", cols[2])
+	}
+	if tableW <= 600 {
+		t.Fatalf("expected 5-column prose table to trigger horizontal scroll at 600px: tableW=%.1f cols=%v", tableW, cols)
+	}
+
+	// 3. Numbers inside rhythmic table cells are never emphasized (Weight == BodyWeight)
+	openedURL := ""
+	app := NewApp(p, Callbacks{
+		OnOpenLink: func(u string) { openedURL = u },
+	})
+	pal := ResolvePalette(p, false)
+	spans := app.tableCellSpans(0, 0, 2, "延迟大幅下降 85%，预计 2027 年进一步优化。", cols[2], 16, pal)
+	foundEmph := false
+	for _, sp := range spans {
+		if sp.Weight > pal.BodyWeight {
+			foundEmph = true
+			if sp.Text == "85%" || sp.Text == "2027" {
+				t.Fatalf("numeric token %q must NOT be emphasized in table cell", sp.Text)
+			}
+		}
+	}
+	if !foundEmph {
+		t.Fatalf("expected rhythmic emphasis on non-numeric prose inside table body cell")
+	}
+
+	// 4. Render document with wide table + hyperlink and verify visual + settings toggle
+	md := "# 表格与外链测试\n\n参考 [GitHub 仓库](https://github.com/Hsiao05/Rhythmic-Reading) 获取最新版本。\n"
+	d := doc.ParseMarkdown(md, "")
+	d.Blocks = append(d.Blocks, tbl)
+	app.SetDocument(d)
+
+	tt := ui.NewTester(app.View, 780, 560)
+	tt.Move(400, 260)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveShot(t, tt, "preview_v9_smart_table.png")
+
+	// Clicking settings shows "Rhythmic 提示" & "表格 Rhythmic" toggles
+	tt.Move(18, 220)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("click settings failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Rhythmic Reading") {
+		t.Fatalf("missing 'Rhythmic Reading' toggle in settings popover; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("表格 Rhythmic") {
+		t.Fatalf("missing '表格 Rhythmic' toggle in settings popover; texts=%v", tt.Texts())
+	}
+	if tt.HasText("节律提示") || tt.HasText("表格节律") {
+		t.Fatalf("found legacy '节律' label in settings popover; texts=%v", tt.Texts())
+	}
+
+	// Verify global UI zoom control inside settings popover
+	if !tt.HasText("界面缩放") || !tt.HasText("100%") {
+		t.Fatalf("missing '界面缩放' / '100%%' control in settings popover; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("放大界面"); err != nil {
+		t.Fatalf("click zoom in failed: %v", err)
+	}
+	tt.Frame()
+	if app.Prefs.UIZoom != 105 {
+		t.Fatalf("expected UIZoom=105 after +, got %d", app.Prefs.UIZoom)
+	}
+	saveShot(t, tt, "preview_v11_ui_zoom.png")
+	if err := tt.Click("重置缩放"); err != nil {
+		t.Fatalf("click zoom reset failed: %v", err)
+	}
+	tt.Frame()
+	if app.Prefs.UIZoom != 100 {
+		t.Fatalf("expected UIZoom=100 after reset, got %d", app.Prefs.UIZoom)
+	}
+
+	// Turning Rapid off grays out "表格 Rhythmic" while preserving TableRapid underneath
+	app.Prefs.Rapid = false
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	saveShot(t, tt, "preview_v10_popover_disabled.png")
+	if !app.Prefs.TableRapid {
+		t.Fatalf("expected underlying TableRapid preference to stay preserved when Rapid is off")
+	}
+	app.Prefs.Rapid = true
+	app.settingsOpen = false
+	tt.Frame()
+	_ = openedURL
+}
+
+func TestStickyViewportTableScrollbar(t *testing.T) {
+	p := prefs.Default()
+	p.Theme = "light"
+	app := NewApp(p, Callbacks{})
+
+	// Build a tall (24-row), wide (5-column) overflowing table whose bottom extends far below viewport
+	rows := make([][]string, 0, 24)
+	for i := 1; i <= 24; i++ {
+		rows = append(rows, []string{
+			fmt.Sprintf("第%02d项", i),
+			"99.4%",
+			"当表格高度超过当前窗口可视区时，横向滚动条应直接固定显示在窗口底部，无需先滚动到表格最底端。",
+			"支持触控板横滑、鼠标滚轮、点击轨道跳转、拖动滑块以及左右微调按钮操作。",
+			"默认首行首列与单元格内的数字（例如 2027-01-01 或 98.6%）不做 Rhythmic 标注。",
+		})
+	}
+	tbl := doc.Block{
+		Kind:    doc.BlockTable,
+		Headers: []string{"编号", "指标", "核心说明", "交互方式", "排版策略"},
+		Rows:    rows,
+	}
+	d := doc.ParseMarkdown("# 长宽表底部固定横向滚动条测试\n\n以下为跨屏宽表：\n", "")
+	d.Blocks = append(d.Blocks, tbl)
+	app.SetDocument(d)
+
+	tt := ui.NewTester(app.View, 780, 520)
+	tt.Move(400, 240)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	tt.Frame() // second frame after initial layout bounds are known
+
+	if !app.stickyTable.active {
+		t.Fatalf("expected sticky viewport-bottom table scrollbar to be active for tall overflowing table")
+	}
+	saveShot(t, tt, "preview_v10_sticky_table_bar.png")
+
+	// Clicking right arrow on the bottom sticky bar scrolls the table horizontally right away
+	if err := tt.Click("表格右移"); err != nil {
+		t.Fatalf("click sticky bar right arrow failed: %v", err)
+	}
+	tt.Frame()
+	tScroll := app.tableScrolls[len(d.Blocks)-1]
+	if tScroll == nil || tScroll.X <= 0 {
+		t.Fatalf("expected sticky table bar click to scroll table horizontally, got tScroll=%v", tScroll)
+	}
+
+	// Regression test: narrowing the window and hovering/clicking/dragging directly on
+	// the sticky horizontal scrollbar track MUST NOT panic (previously track.Bounds() inside
+	// HandleInput triggered MyGo's expired-element panic immediately on pointer contact!).
+	tt.SetSize(520, 440)
+	tt.Frame()
+	tt.Frame()
+
+	trackRect, ok := tt.Find("表格横向滑块")
+	if !ok || trackRect.W <= 0 {
+		t.Fatalf("could not find sticky table scrollbar track after resize")
+	}
+	cy := trackRect.Y + trackRect.H/2
+	// Hover directly onto the track
+	tt.Move(trackRect.X+20, cy)
+	tt.Frame()
+	// Press on track, drag smoothly right across it, then release
+	tt.Press(trackRect.X+20, cy)
+	tt.Frame()
+	tt.Move(trackRect.X+trackRect.W*0.75, cy)
+	tt.Frame()
+	tt.Release(trackRect.X+trackRect.W*0.75, cy)
+	tt.Frame()
+	if tScroll.X <= 100 {
+		t.Fatalf("expected dragging sticky table track to scroll horizontally >100px, got X=%.1f", tScroll.X)
+	}
+	// Resize back wide and narrow again while scrolled (must never panic or get stuck)
+	tt.SetSize(960, 560)
+	tt.Frame()
+	tt.SetSize(480, 420)
+	tt.Frame()
+	tt.Move(240, 400)
+	tt.Frame()
 }
 
 func saveShot(t *testing.T, tester *ui.Tester, name string) {

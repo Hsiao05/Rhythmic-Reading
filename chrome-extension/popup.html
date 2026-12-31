@@ -89,6 +89,32 @@
       </div>
     </div>
 
+    <div class="custom-font-row" id="customFontRow" hidden>
+      <div class="font-input-wrap">
+        <input
+          class="font-input"
+          id="customFontInput"
+          type="text"
+          list="localFontList"
+          autocomplete="off"
+          placeholder="默认（Noto Sans）"
+        />
+        <button class="icon-clear-btn" id="clearFontBtn" type="button" title="恢复默认" hidden>×</button>
+      </div>
+      <button class="pill-btn small" id="scanFontsBtn" type="button">本机</button>
+      <datalist id="localFontList"></datalist>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="row control-row" id="tableRapidRow">
+      <span class="label">表格 Rhythmic</span>
+      <label class="switch small-sw">
+        <input type="checkbox" id="tableRapid" />
+        <span class="track"></span>
+      </label>
+    </div>
+
     <div class="row control-row">
       <span class="label">超链接去色</span>
       <label class="switch small-sw">

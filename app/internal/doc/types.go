@@ -20,6 +20,7 @@ const (
 	BlockMath
 	BlockTable
 	BlockRule
+	BlockImage
 )
 
 // Inline represents a formatted inline fragment inside a paragraph, heading, quote, or list item.
@@ -48,6 +49,8 @@ type Block struct {
 	Headers    []string   // Table header cells
 	Rows       [][]string // Table body rows
 	Aligns     []string   // Table column alignments: "left", "center", "right"
+	ImageData  []byte     // BlockImage: encoded PNG/JPEG/GIF/WebP/SVG bytes
+	ImageAlt   string     // BlockImage: optional caption / alt text
 	HeadingID  int        // Non-zero index in Document.Headings for heading blocks
 }
 
