@@ -286,6 +286,243 @@ func TestZeroShiftSidebarAndWeightRange(t *testing.T) {
 	if app.Prefs.WeightBody != 650 || app.Prefs.WeightMinor != 650 || app.Prefs.WeightLead != 900 {
 		t.Fatalf("expected monotonic push 650/650/900, got %d/%d/%d", app.Prefs.WeightBody, app.Prefs.WeightMinor, app.Prefs.WeightLead)
 	}
+
+	// 4. Verify transient density/contrast level hint renders on top-most layer outside railScroller
+	wide.Move(18, 220)
+	wide.Advance(600 * time.Millisecond)
+	wide.Frame()
+	if err := wide.Click("密度"); err != nil {
+		t.Fatalf("click 密度 failed: %v", err)
+	}
+	wide.Frame()
+	if !wide.HasText("默认 3/5") {
+		t.Fatalf("expected top-layer density badge '默认 3/5', texts=%v", wide.Texts())
+	}
+	saveShot(t, wide, "preview_v5_hint_overlay.png")
+}
+
+func TestTOCAndStartPageUpgrades(t *testing.T) {
+	p := prefs.Default()
+	p.Theme = "light"
+	submitted := ""
+	app := NewApp(p, Callbacks{
+		OnPasteSubmit: func(text string) { submitted = text },
+	})
+
+	// 1. Start page: subtle gray hint, right-aligned "打开文件", SVG checkmark button, and auto-expanding multiline textarea
+	tt := ui.NewTester(app.View, 820, 560)
+	tt.Frame()
+	if !tt.HasText("拖入文件，或在上方输入网址、粘贴文本开始阅读") {
+		t.Fatalf("missing start page gray hint; texts=%v", tt.Texts())
+	}
+	openRect, ok := tt.Find("打开文件")
+	if !ok {
+		t.Fatalf("missing right-aligned '打开文件' button")
+	}
+	if openRect.X+openRect.W < 780 {
+		t.Fatalf("expected '打开文件' right-aligned near 804, got rect=%+v", openRect)
+	}
+	if _, ok := tt.Find("目录"); ok {
+		t.Fatalf("TOC button must NOT show on empty start page")
+	}
+	saveShot(t, tt, "preview_v6_start_page.png")
+
+	// Auto-expand textarea for long multiline text + submit via SVG checkmark button without pressing Enter
+	emptyInputRect, ok := tt.Find("输入网址或粘贴文本")
+	if !ok {
+		t.Fatalf("missing top textarea")
+	}
+	app.urlInput = "第一行测试文本，输入较长内容时输入框应当自动展开宽度与高度。\n第二行内容可以清晰看到换行。\n第三行继续输入更多文字，确认无需回车也能直接点击右侧对号按钮开始阅读。"
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	expandedRect, ok := tt.Find("输入网址或粘贴文本")
+	if !ok {
+		t.Fatalf("missing expanded textarea")
+	}
+	if expandedRect.H <= emptyInputRect.H*1.6 || expandedRect.W <= emptyInputRect.W+40 {
+		t.Fatalf("expected textarea to auto-expand both height & width: empty=%+v expanded=%+v", emptyInputRect, expandedRect)
+	}
+	saveShot(t, tt, "preview_v6_start_expanded.png")
+
+	if err := tt.Click("确认阅读"); err != nil {
+		t.Fatalf("click SVG checkmark button failed: %v", err)
+	}
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	if submitted == "" {
+		t.Fatalf("expected clicking SVG checkmark button to submit input")
+	}
+
+	// 2. Plain text (no headings) -> TOC button MUST stay hidden
+	plainDoc := doc.ParsePlainText("这是一段纯文本内容，没有任何 Markdown 标题。\n\n第二段依然是普通纯文本。", "")
+	app.SetDocument(plainDoc)
+	tt.Move(18, 220)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("目录"); ok {
+		t.Fatalf("TOC button must NOT show for plain text without headings")
+	}
+
+	// 3. Multi-level Markdown document -> TOC hover preview + click-to-pin Typora sidebar
+	md := "# 节律阅读核心原理\n\n导言段落。\n\n## 一、稀疏逻辑回归词界校正\n\n正文一。\n\n### 1.1 系统增强与回退双模型（超长标题不换行截断验证示例）\n\n正文二。\n\n### 1.2 繁简归一化折叠\n\n正文三。\n\n## 二、加权区间调度与断行保护\n\n正文四。\n\n### 2.1 动态规划视觉节律锚点\n\n正文五。\n"
+	mdDoc := doc.ParseMarkdown(md, "")
+	app.SetDocument(mdDoc)
+	tt.Move(18, 220)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+
+	// 3a. Hovering TOC button opens floating hover-preview without pinning
+	tocBtnRect, ok := tt.Find("目录")
+	if !ok {
+		t.Fatalf("expected TOC button on multi-level markdown")
+	}
+	tt.Move(tocBtnRect.X+tocBtnRect.W/2, tocBtnRect.Y+tocBtnRect.H/2)
+	tt.Frame()
+	if !app.tocHoverOpen || app.tocPinned {
+		t.Fatalf("expected hover preview active & unpinned: hover=%v pinned=%v", app.tocHoverOpen, app.tocPinned)
+	}
+	saveShot(t, tt, "preview_v6_toc_panel.png")
+
+	// Moving mouse across into the floating card and clicking a heading jumps & dismisses hover preview
+	hItemRect, ok := tt.Find("一、稀疏逻辑回归词界校正")
+	if !ok {
+		t.Fatalf("missing heading inside hover TOC")
+	}
+	tt.Move(hItemRect.X+20, hItemRect.Y+hItemRect.H/2)
+	tt.Frame()
+	if !app.tocHoverOpen {
+		t.Fatalf("expected floating TOC to stay open when pointer moves into it")
+	}
+	if err := tt.Click("一、稀疏逻辑回归词界校正"); err != nil {
+		t.Fatalf("click heading in hover TOC failed: %v", err)
+	}
+	tt.Frame()
+	if app.tocHoverOpen || app.tocPinned {
+		t.Fatalf("expected floating TOC to close after clicking a heading in hover mode")
+	}
+
+	// Hover again then move elsewhere -> floating TOC disappears
+	tt.Move(18, 220)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	tocBtnRect, _ = tt.Find("目录")
+	tt.Move(tocBtnRect.X+tocBtnRect.W/2, tocBtnRect.Y+tocBtnRect.H/2)
+	tt.Frame()
+	if !app.tocHoverOpen {
+		t.Fatalf("expected floating TOC to reopen on hover")
+	}
+	tt.Move(600, 300)
+	tt.Frame()
+	if app.tocHoverOpen {
+		t.Fatalf("expected floating TOC to vanish when moving pointer elsewhere")
+	}
+
+	// 3b. Clicking TOC button pins Typora-style docked sidebar permanently until clicked again
+	tt.Move(18, 220)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("目录"); err != nil {
+		t.Fatalf("click TOC button to pin failed: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !app.tocPinned {
+		t.Fatalf("expected tocPinned=true after clicking TOC button")
+	}
+	// Move mouse into reading area -> docked TOC stays pinned while rail auto-hides!
+	tt.Move(600, 300)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !app.tocPinned {
+		t.Fatalf("expected docked TOC to stay pinned when pointer moves to reading area")
+	}
+	tocRect, ok := tt.Find("目录面板")
+	if !ok {
+		t.Fatalf("missing docked TOC panel")
+	}
+	if app.textColBounds.X < tocRect.W-1 {
+		t.Fatalf("docked TOC overlaps reading text! tocW=%.1f textX=%.1f", tocRect.W, app.textColBounds.X)
+	}
+	saveShot(t, tt, "preview_v7_toc_pinned.png")
+
+	// Manual resize of pinned TOC panel width via right-edge drag handle
+	origW := tocRect.W
+	handleRect, ok := tt.Find("调整目录宽度")
+	if !ok {
+		t.Fatalf("missing TOC right-edge resize handle")
+	}
+	cx := handleRect.X + handleRect.W/2
+	cy := handleRect.Y + handleRect.H/2
+	tt.Press(cx, cy)
+	tt.Move(cx+75, cy)
+	tt.Release(cx+75, cy)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	resizedRect, _ := tt.Find("目录面板")
+	if resizedRect.W < origW+50 {
+		t.Fatalf("expected TOC panel width to grow after drag: before=%.1f after=%.1f", origW, resizedRect.W)
+	}
+	saveShot(t, tt, "preview_v6_toc_resized.png")
+
+	// Reveal rail at far-left edge (x <= 10) and click TOC button again -> unpins & collapses!
+	tt.Move(6, 260)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("目录"); err != nil {
+		t.Fatalf("second click TOC button to unpin failed: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if app.tocPinned {
+		t.Fatalf("expected tocPinned=false after second click")
+	}
+}
+
+func TestWideScreenMeasureAndRightEdgeAlignment(t *testing.T) {
+	// 1. Large-screen auto caps at 44 chars, xl = 48 chars, custom = 60 chars
+	autoLay := engine.Layout(1400, 0, "auto")
+	if autoLay.Columns != 44 {
+		t.Fatalf("expected large-screen auto=44 columns, got %d", autoLay.Columns)
+	}
+	xlLay := engine.Layout(1400, 0, "xl")
+	if xlLay.Columns != 48 {
+		t.Fatalf("expected xl preset=48 columns, got %d", xlLay.Columns)
+	}
+	customLay := engine.Layout(1600, 0, "custom:60")
+	if customLay.Columns != 60 {
+		t.Fatalf("expected custom:60 columns, got %d", customLay.Columns)
+	}
+
+	// 2. Optical right-edge alignment strictly reduces right-edge variance without adding extra lines
+	text := "尽管此病症在儿童与青年的范围中被大量地诊断以及研究，然而在多数的范例中，研究人员仍然找不到精确的病因。他们认为基因的原因约占比 75%，与此同时，怀孕期间和尼古丁的接触可能是一个导致病因的外部因素，且似乎与自律与否以及家庭风格没有关系[16]。依照《精神障碍诊断与统计手册》第四版（DSM-IV）的判据，约有 5–7% 的儿童确诊[12][17]，若依照《国际疾病分类》第十版 ICD-10 的判据，则有 1–2% 确诊[18]。"
+	blk := doc.Block{Kind: doc.BlockParagraph, Text: text}
+	comp := engine.PrepareParagraphs([]string{text}).Compose(engine.ComposeOptions{Rapid: true, Density: 2, Columns: 32})[0]
+	p := prefs.Default()
+	p.Theme = "light"
+	pal := ResolvePalette(p, false)
+
+	baseSize := float32(19)
+	lineH := float32(1.8)
+	track := float32(19 * 0.015)
+	colW := float32(618)
+
+	rawPieces := BuildRhythmicPieces(blk, comp, pal, true, baseSize)
+	optPieces := OptimizePiecesAlignment(rawPieces, colW, baseSize, lineH, track, defaultSansStack)
+
+	font := ui.Font{Family: defaultSansStack, Size: baseSize, LineHeight: lineH, Features: "chws"}
+	rawLines := ui.ShapeRichTextWith(withDefaultTracking(flattenPieces(rawPieces), track), font, ui.TextShape{Width: colW, Pretty: true}).Lines()
+	optLines := ui.ShapeRichTextWith(withDefaultTracking(flattenPieces(optPieces), track), font, ui.TextShape{Width: colW, Pretty: true}).Lines()
+
+	if len(optLines) > len(rawLines) {
+		t.Fatalf("alignment tuning increased line count: %d -> %d", len(rawLines), len(optLines))
+	}
+	rawSD := rightEdgeStdDev(rawLines, colW)
+	optSD := rightEdgeStdDev(optLines, colW)
+	t.Logf("right-edge shortfall RMSE: raw=%.2fpx -> opt=%.2fpx (lines=%d)", rawSD, optSD, len(optLines))
+	if optSD > rawSD {
+		t.Fatalf("expected optical alignment to tighten right edge: raw=%.2f opt=%.2f", rawSD, optSD)
+	}
 }
 
 func saveShot(t *testing.T, tester *ui.Tester, name string) {

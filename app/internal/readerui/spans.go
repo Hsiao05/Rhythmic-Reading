@@ -1,8 +1,10 @@
 package readerui
 
 import (
+	"math"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -22,10 +24,24 @@ type StyledPiece struct {
 	Spans []ui.Span
 }
 
+// isCJKTightPunct reports trailing CJK punctuation whose glyph advance contains ~0.45em
+// right-side whitespace and benefits from optical right-edge alignment.
+func isCJKClosingPunct(r rune) bool {
+	switch r {
+	case '，', '。', '、', '；', '：', '！', '？', '》', '」', '』', '）', '】', '”', '’', '〉', '〕':
+		return true
+	}
+	return false
+}
+
 // BuildRhythmicPieces builds monochrome rhythmic spans (ignoring source bold AND source link colors),
 // softening inline wiki citations [1][2] into quiet light gray, and grouping clickable links.
+//
+// Keep calibration for cleaner right-edge alignment:
+//   - Compact semantic units (unit, tail, opening, term, hyphen, and <=3-rune words) stay indivisible.
+//   - Longer 4+ rune compounds/idioms/phrases protect only their leading & trailing 2-rune pairs so
+//     single-character orphans never occur while avoiding giant 4-6 char ragged holes on the right edge.
 func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palette, rapid bool, fontSize float32) []StyledPiece {
-	// Precompute citation byte intervals in comp.Text
 	citLocs := citationRe.FindAllStringIndex(comp.Text, -1)
 	inCitation := func(bytePos int) bool {
 		for _, loc := range citLocs {
@@ -50,20 +66,53 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 		return limit
 	}
 
-	inKeep := func(bytePos int) bool {
+	// Precompute smart word-joiner byte boundaries from comp.Keeps.
+	// joinAfter[byteOffsetAfterRune] == true means do not break right after this rune.
+	var joinAfter map[int]bool
+	var nbspAt map[int]bool
+	if len(comp.Keeps) > 0 {
+		joinAfter = make(map[int]bool, len(comp.Keeps)*3)
+		nbspAt = make(map[int]bool)
 		for _, k := range comp.Keeps {
-			if bytePos >= k.Start && bytePos < k.End {
-				return true
+			if k.Start < 0 || k.End > len(comp.Text) || k.End <= k.Start {
+				continue
 			}
-			if k.Start > bytePos {
-				break
+			seg := comp.Text[k.Start:k.End]
+			// Collect rune start/end byte offsets within this keep span.
+			var rStarts []int
+			for rel := range seg {
+				rStarts = append(rStarts, k.Start+rel)
+			}
+			n := len(rStarts)
+			if n <= 1 {
+				continue
+			}
+			fullProtect := k.Kind == "unit" || k.Kind == "tail" || k.Kind == "opening" ||
+				k.Kind == "term" || k.Kind == "hyphen" || n <= 3
+			if fullProtect {
+				for i := 0; i < n-1; i++ {
+					r, sz := utf8.DecodeRuneInString(comp.Text[rStarts[i]:])
+					if r == ' ' {
+						nbspAt[rStarts[i]] = true
+					} else {
+						joinAfter[rStarts[i]+sz] = true
+					}
+				}
+			} else {
+				// 4+ rune compound/idiom/phrase/word: bind leading pair + trailing pair so no 1-char
+				// orphan forms, while allowing natural 2+2 / 2+3 breaks to eliminate wide right-edge dents.
+				if r, sz := utf8.DecodeRuneInString(comp.Text[rStarts[0]:]); r != ' ' {
+					joinAfter[rStarts[0]+sz] = true
+				}
+				if r, sz := utf8.DecodeRuneInString(comp.Text[rStarts[n-2]:]); r != ' ' {
+					joinAfter[rStarts[n-2]+sz] = true
+				}
 			}
 		}
-		return false
 	}
 
 	decorateKeep := func(startByte, endByte int) string {
-		if len(comp.Keeps) == 0 {
+		if len(joinAfter) == 0 && len(nbspAt) == 0 {
 			return comp.Text[startByte:endByte]
 		}
 		seg := comp.Text[startByte:endByte]
@@ -72,20 +121,19 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 		for rel, ch := range seg {
 			abs := startByte + rel
 			nextAbs := abs + utf8.RuneLen(ch)
-			if ch == ' ' && inKeep(abs) {
+			if ch == ' ' && nbspAt[abs] {
 				b.WriteRune('\u00A0')
 			} else {
 				b.WriteRune(ch)
 			}
-			if inKeep(abs) && inKeep(nextAbs) && ch != ' ' && ch != '\u00A0' {
+			if joinAfter[nextAbs] && ch != ' ' && ch != '\u00A0' {
 				b.WriteRune('\u2060')
 			}
 		}
 		return b.String()
 	}
 
-	// Build inline intervals aligned with comp.Text, merging adjacent inlines with identical style
-	// (e.g. goldmark splits "[" and "1]" into separate Text nodes).
+	// Build inline intervals aligned with comp.Text, merging adjacent inlines with identical style.
 	type inlineInterval struct {
 		start, end int
 		style      doc.Inline
@@ -199,7 +247,6 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 				if txt != "" {
 					var sp ui.Span
 					if isCit {
-						// Quiet, non-intrusive citation marker ([1], [2], [注 1], etc.)
 						sp = ui.Span{
 							Text:            txt,
 							Size:            fontSize * 0.78,
@@ -214,7 +261,6 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 							Italic:        iv.style.Italic,
 							Strikethrough: iv.style.Strike,
 						}
-						// Strict monochrome Rhythmic Reading weight & color (ignores source bold AND source link colors)
 						applyStrength(&sp, strength, pal, rapid)
 						if iv.style.Link != "" {
 							sp.Underline = true
@@ -233,14 +279,336 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 	return pieces
 }
 
-// BuildRhythmicSpans flattens BuildRhythmicPieces into a single []ui.Span slice (used when no links exist or in tests).
-func BuildRhythmicSpans(blk doc.Block, comp engine.ComposedParagraph, pal Palette, rapid bool, fontSize float32) []ui.Span {
-	pieces := BuildRhythmicPieces(blk, comp, pal, rapid, fontSize)
+// OptimizePiecesAlignment applies gentle, readability-first optical right-edge alignment:
+//   - Measures exact system-shaped line widths with Pretty wrapping and OpenType `chws`.
+//   - For non-final lines with moderate right-edge shortfall, distributes imperceptible
+//     per-line micro-tracking (strictly capped at <= 0.052em per glyph, or <= 0.032em on
+//     wide gaps) while keeping the final glyph of each line un-tracked.
+//   - Allows a tiny optical overhang allowance when a line ends in CJK closing punctuation
+//     (whose right half-em is empty whitespace), and verifies via re-shaping that total line
+//     count NEVER increases. Falls back untouched if any check fails.
+func OptimizePiecesAlignment(pieces []StyledPiece, colW, baseSize, lineH, baseTrack float32, fontStack string) []StyledPiece {
+	if len(pieces) == 0 || colW < baseSize*12 || baseSize <= 0 {
+		return pieces
+	}
+	flat := flattenPieces(pieces)
+	if len(flat) == 0 {
+		return pieces
+	}
+
+	font := ui.Font{
+		Family:     fontStack,
+		Size:       baseSize,
+		LineHeight: lineH,
+		Features:   "chws",
+	}
+	baseSpans := withDefaultTracking(flat, baseTrack)
+	baseLayout := ui.ShapeRichTextWith(baseSpans, font, ui.TextShape{Width: colW, Pretty: true})
+	lines := baseLayout.Lines()
+	if len(lines) <= 1 {
+		return pieces
+	}
+
+	// Build UTF-16 offset -> rune map across the concatenated span text.
+	var fullText strings.Builder
+	for _, sp := range flat {
+		fullText.WriteString(sp.Text)
+	}
+	raw := fullText.String()
+
+	type runeSpan struct {
+		u16Start int
+		u16End   int
+		r        rune
+	}
+	var rmap []runeSpan
+	u16Pos := 0
+	for _, r := range raw {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		rmap = append(rmap, runeSpan{u16Start: u16Pos, u16End: u16Pos + n, r: r})
+		u16Pos += n
+	}
+
+	// Compute desired per-line tracking (absolute LetterSpacing in DIPs) for non-final lines.
+	// lineLastU16[i] marks the UTF-16 start of the final visible rune on line i (kept un-tracked).
+	lineTrack := make([]float32, len(lines))
+	lineHasAdj := make([]bool, len(lines))
+	lineLastVis := make([]int, len(lines))
+	anyAdj := false
+
+	for i := 0; i < len(lines); i++ {
+		lineTrack[i] = baseTrack
+		lineLastVis[i] = -1
+	}
+
+	for i := 0; i < len(lines)-1; i++ {
+		ln := lines[i]
+		gap := colW - ln.Rect.W
+		if gap <= 2.0 {
+			continue
+		}
+
+		// Count all runes on line i (conservative upper bound on shaped glyph count so
+		// LetterSpacing NEVER overflows colW due to subpixel/cluster rounding).
+		runeCount := 0
+		visCount := 0
+		lastVisU16 := -1
+		var lastRune rune
+		for _, rs := range rmap {
+			if rs.u16End <= ln.Start {
+				continue
+			}
+			if rs.u16Start >= ln.End {
+				break
+			}
+			runeCount++
+			if rs.r == '\u2060' || rs.r == '\u00AD' || rs.r == '\n' || rs.r == '\r' {
+				continue
+			}
+			visCount++
+			lastVisU16 = rs.u16Start
+			lastRune = rs.r
+		}
+		if visCount < 10 || lastVisU16 < 0 {
+			continue
+		}
+
+		// Gentle micro-tracking ceiling: imperceptible per-character (< 1px at 20px font),
+		// never stretches narrow/short lines awkwardly, keeps natural reading cadence intact.
+		maxDelta := baseSize * 0.052
+		if gap > baseSize*2.8 {
+			maxDelta = baseSize * 0.032
+		}
+		safety := float32(2.2)
+		if isCJKClosingPunct(lastRune) {
+			safety = 1.4
+		}
+		avail := (gap - safety) * 0.90
+		if avail <= 1.0 {
+			continue
+		}
+		denom := float32(max(runeCount, visCount))
+		delta := avail / denom
+		if delta > maxDelta {
+			delta = maxDelta
+		}
+		if delta < 0.05 {
+			continue
+		}
+		lineTrack[i] = baseTrack + delta
+		lineHasAdj[i] = true
+		lineLastVis[i] = lastVisU16
+		anyAdj = true
+	}
+
+	if !anyAdj {
+		return pieces
+	}
+
+	// Apply per-line LetterSpacing; if any single line slightly overflows due to font hinting,
+	// scale down gracefully once (0.72x) before falling back, guaranteeing zero extra lines.
+	for _, scale := range []float32{1.0, 0.72} {
+		if scale < 1.0 {
+			for i := range lineTrack {
+				if lineHasAdj[i] {
+					lineTrack[i] = baseTrack + (lineTrack[i]-baseTrack)*scale
+				}
+			}
+		}
+		adjusted := applyPerLineTracking(pieces, lines, lineTrack, lineHasAdj, lineLastVis)
+		adjFlat := withDefaultTracking(flattenPieces(adjusted), baseTrack)
+		checkLayout := ui.ShapeRichTextWith(adjFlat, font, ui.TextShape{Width: colW, Pretty: true})
+		checkLines := checkLayout.Lines()
+		if len(checkLines) <= len(lines) && rightEdgeStdDev(checkLines, colW) <= rightEdgeStdDev(lines, colW) {
+			return adjusted
+		}
+	}
+	return pieces
+}
+
+func withDefaultTracking(spans []ui.Span, baseTrack float32) []ui.Span {
+	if baseTrack == 0 {
+		return spans
+	}
+	out := make([]ui.Span, len(spans))
+	for i, sp := range spans {
+		if !sp.NoLetterSpacing && sp.LetterSpacing == 0 {
+			sp.LetterSpacing = baseTrack
+		}
+		out[i] = sp
+	}
+	return out
+}
+
+func rightEdgeStdDev(lines []ui.TextLine, colW float32) float64 {
+	if len(lines) <= 1 {
+		return 0
+	}
+	var sum float64
+	n := len(lines) - 1
+	for i := 0; i < n; i++ {
+		d := float64(colW - lines[i].Rect.W)
+		if d < 0 {
+			d = 0
+		}
+		sum += d * d
+	}
+	return math.Sqrt(sum / float64(n))
+}
+
+func flattenPieces(pieces []StyledPiece) []ui.Span {
 	var out []ui.Span
 	for _, pc := range pieces {
 		out = append(out, pc.Spans...)
 	}
 	return out
+}
+
+func applyPerLineTracking(pieces []StyledPiece, lines []ui.TextLine, lineTrack []float32, lineHasAdj []bool, lineLastVis []int) []StyledPiece {
+	// Collect ordered UTF-16 split points from line boundaries and last-visible-rune positions.
+	type intervalTrack struct {
+		start, end int
+		track      float32
+		noTrack    bool
+		override   bool
+	}
+	var intervals []intervalTrack
+	for i, ln := range lines {
+		if !lineHasAdj[i] {
+			intervals = append(intervals, intervalTrack{start: ln.Start, end: ln.End, override: false})
+			continue
+		}
+		lastU16 := lineLastVis[i]
+		if lastU16 > ln.Start && lastU16 < ln.End {
+			intervals = append(intervals,
+				intervalTrack{start: ln.Start, end: lastU16, track: lineTrack[i], override: true},
+				intervalTrack{start: lastU16, end: ln.End, noTrack: true, override: true},
+			)
+		} else {
+			intervals = append(intervals, intervalTrack{start: ln.Start, end: ln.End, track: lineTrack[i], override: true})
+		}
+	}
+
+	out := make([]StyledPiece, 0, len(pieces))
+	u16Cursor := 0
+	ivIdx := 0
+
+	for _, pc := range pieces {
+		var newSpans []ui.Span
+		for _, sp := range pc.Spans {
+			spLenU16 := utf16Len(sp.Text)
+			spStart := u16Cursor
+			spEnd := spStart + spLenU16
+			u16Cursor = spEnd
+
+			// Leave special spans (inline code, math, citations) untouched.
+			if sp.NoLetterSpacing || spLenU16 == 0 {
+				newSpans = append(newSpans, sp)
+				continue
+			}
+
+			for ivIdx < len(intervals) && intervals[ivIdx].end <= spStart {
+				ivIdx++
+			}
+			pos := spStart
+			j := ivIdx
+			for pos < spEnd {
+				for j < len(intervals) && intervals[j].end <= pos {
+					j++
+				}
+				if j >= len(intervals) || intervals[j].start >= spEnd {
+					sub := sliceByUTF16(sp.Text, pos-spStart, spEnd-spStart)
+					if sub != "" {
+						cp := sp
+						cp.Text = sub
+						newSpans = append(newSpans, cp)
+					}
+					break
+				}
+				iv := intervals[j]
+				if iv.start > pos {
+					cut := min(iv.start, spEnd)
+					sub := sliceByUTF16(sp.Text, pos-spStart, cut-spStart)
+					if sub != "" {
+						cp := sp
+						cp.Text = sub
+						newSpans = append(newSpans, cp)
+					}
+					pos = cut
+					continue
+				}
+				cut := min(iv.end, spEnd)
+				sub := sliceByUTF16(sp.Text, pos-spStart, cut-spStart)
+				if sub != "" {
+					cp := sp
+					cp.Text = sub
+					if iv.override {
+						if iv.noTrack {
+							cp.LetterSpacing = 0
+							cp.NoLetterSpacing = true
+						} else {
+							cp.LetterSpacing = iv.track
+							cp.NoLetterSpacing = false
+						}
+					}
+					newSpans = append(newSpans, cp)
+				}
+				pos = cut
+			}
+		}
+		out = append(out, StyledPiece{Link: pc.Link, Spans: newSpans})
+	}
+	return out
+}
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		rl := utf16.RuneLen(r)
+		if rl < 0 {
+			rl = 1
+		}
+		n += rl
+	}
+	return n
+}
+
+func sliceByUTF16(s string, startU16, endU16 int) string {
+	if startU16 >= endU16 || s == "" {
+		return ""
+	}
+	u := 0
+	byteStart := -1
+	byteEnd := len(s)
+	for bi, r := range s {
+		if byteStart < 0 && u >= startU16 {
+			byteStart = bi
+		}
+		if u >= endU16 {
+			byteEnd = bi
+			break
+		}
+		rl := utf16.RuneLen(r)
+		if rl < 0 {
+			rl = 1
+		}
+		u += rl
+	}
+	if byteStart < 0 {
+		return ""
+	}
+	if byteEnd < byteStart {
+		byteEnd = byteStart
+	}
+	return s[byteStart:byteEnd]
+}
+
+// BuildRhythmicSpans flattens BuildRhythmicPieces into a single []ui.Span slice (used when no links exist or in tests).
+func BuildRhythmicSpans(blk doc.Block, comp engine.ComposedParagraph, pal Palette, rapid bool, fontSize float32) []ui.Span {
+	return flattenPieces(BuildRhythmicPieces(blk, comp, pal, rapid, fontSize))
 }
 
 func applyStrength(sp *ui.Span, strength float64, pal Palette, rapid bool) {

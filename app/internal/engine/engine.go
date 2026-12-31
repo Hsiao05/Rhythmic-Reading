@@ -91,14 +91,27 @@ func Layout(width float64, zoom float64, measure string) LayoutSpec {
 	capacity := (w - 2*padding) / size
 
 	var target float64
-	switch measure {
-	case "short":
+	switch {
+	case measure == "short":
 		target = 24
-	case "standard":
+	case measure == "compact" || measure == "28":
+		target = 28
+	case measure == "standard" || measure == "32":
 		target = 32
-	case "wide":
+	case measure == "wide" || measure == "38":
 		target = 38
+	case measure == "xl" || measure == "48":
+		target = 48
+	case measure == "full":
+		target = math.Max(20, capacity)
+	case strings.HasPrefix(measure, "custom:"):
+		if v, err := strconv.Atoi(strings.TrimPrefix(measure, "custom:")); err == nil && v >= 16 {
+			target = float64(v)
+		} else {
+			target = 44
+		}
 	default:
+		// Responsive auto mode: large screens cap comfortably at 44 full-width chars.
 		switch {
 		case capacity < 25:
 			target = 22
@@ -106,8 +119,10 @@ func Layout(width float64, zoom float64, measure string) LayoutSpec {
 			target = 28
 		case capacity < 38:
 			target = 32
+		case capacity < 44:
+			target = 38
 		default:
-			target = 36
+			target = 44
 		}
 	}
 

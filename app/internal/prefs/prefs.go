@@ -2,6 +2,7 @@ package prefs
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,9 @@ const (
 	MinFontWeight      = 100 // OpenType / CSS Thin
 	MaxFontWeight      = 900 // OpenType / CSS Black
 	FontWeightStep     = 25  // 兼顾 100 标准档位与可变字体微调
+	DefaultCustomWidth = 44  // 自定义宽度默认 44 字
+	MinCustomMeasure   = 20
+	MaxCustomMeasure   = 80
 )
 
 // Preferences stores persistent user reading settings.
@@ -25,7 +29,8 @@ type Preferences struct {
 	Contrast         int    `json:"contrast"`          // 0..3 (1..4 档)
 	FontZoom         int    `json:"font_zoom"`         // -4..12
 	Theme            string `json:"theme"`             // "auto", "light", "sepia", "dark"
-	Measure          string `json:"measure"`           // "auto", "short", "standard", "wide"
+	Measure          string `json:"measure"`           // "auto", "compact"(28), "short"(24), "standard"(32), "wide"(38), "xl"(48), "full", "custom"
+	CustomMeasure    int    `json:"custom_measure"`    // 20..80 chars when Measure == "custom"
 	FontMode         string `json:"font_mode"`         // "sans" (等线) or "serif" (衬线)
 	SansFont         string `json:"sans_font"`         // "" = Noto Sans default
 	SerifFont        string `json:"serif_font"`        // "" = Noto Serif default
@@ -56,6 +61,7 @@ func Default() Preferences {
 		FontZoom:         0,
 		Theme:            "auto",
 		Measure:          "auto",
+		CustomMeasure:    DefaultCustomWidth,
 		FontMode:         "sans",
 		SansFont:         "",
 		SerifFont:        "",
@@ -132,9 +138,17 @@ func (p *Preferences) Clamp() {
 		p.Theme = "auto"
 	}
 	switch p.Measure {
-	case "auto", "short", "standard", "wide":
+	case "auto", "short", "compact", "standard", "wide", "xl", "full", "custom":
 	default:
 		p.Measure = "auto"
+	}
+	if p.CustomMeasure == 0 {
+		p.CustomMeasure = DefaultCustomWidth
+	}
+	if p.CustomMeasure < MinCustomMeasure {
+		p.CustomMeasure = MinCustomMeasure
+	} else if p.CustomMeasure > MaxCustomMeasure {
+		p.CustomMeasure = MaxCustomMeasure
 	}
 	if p.FontMode != "serif" {
 		p.FontMode = "sans"
@@ -157,6 +171,20 @@ func (p *Preferences) Clamp() {
 	if p.WeightLead < p.WeightMinor {
 		p.WeightLead = p.WeightMinor
 	}
+}
+
+// EffectiveMeasure returns the measure specifier consumed by engine.Layout.
+func (p Preferences) EffectiveMeasure() string {
+	if p.Measure == "custom" {
+		w := p.CustomMeasure
+		if w < MinCustomMeasure {
+			w = MinCustomMeasure
+		} else if w > MaxCustomMeasure {
+			w = MaxCustomMeasure
+		}
+		return fmt.Sprintf("custom:%d", w)
+	}
+	return p.Measure
 }
 
 func clampWeight(w, lo, hi int) int {
