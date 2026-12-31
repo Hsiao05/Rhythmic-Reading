@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rhythmic Reading</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="panel">
+    <div class="row header">
+      <span class="brand">Rhythmic Reading</span>
+      <label class="switch" aria-label="开启当前网页">
+        <input type="checkbox" id="togglePage" />
+        <span class="track"></span>
+      </label>
+    </div>
+
+    <div class="row host-row" id="hostRow">
+      <span class="host-name" id="hostName">—</span>
+      <button class="pill-btn small" id="autoHostBtn" type="button">记住此网站</button>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="row control-row">
+      <div class="stepper">
+        <button class="step-btn" id="densityMinus" type="button">−</button>
+        <button class="step-label" id="densityReset" type="button">密度</button>
+        <button class="step-btn" id="densityPlus" type="button">+</button>
+      </div>
+      <span class="badge" id="densityVal">3/5</span>
+    </div>
+
+    <div class="row control-row">
+      <div class="stepper">
+        <button class="step-btn" id="contrastMinus" type="button">−</button>
+        <button class="step-label" id="contrastReset" type="button">对比</button>
+        <button class="step-btn" id="contrastPlus" type="button">+</button>
+      </div>
+      <span class="badge" id="contrastVal">2/4</span>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="row section-head">
+      <span class="label">字重</span>
+      <button class="text-btn" id="weightReset" type="button">默认</button>
+    </div>
+
+    <div class="weight-grid">
+      <div class="weight-item">
+        <span class="w-name">正文</span>
+        <div class="mini-step">
+          <button class="mini-btn" data-w="weightBody" data-d="-50" type="button">−</button>
+          <span class="w-val" id="weightBodyVal">300</span>
+          <button class="mini-btn" data-w="weightBody" data-d="50" type="button">+</button>
+        </div>
+      </div>
+      <div class="weight-item">
+        <span class="w-name">过渡</span>
+        <div class="mini-step">
+          <button class="mini-btn" data-w="weightMinor" data-d="-50" type="button">−</button>
+          <span class="w-val" id="weightMinorVal">500</span>
+          <button class="mini-btn" data-w="weightMinor" data-d="50" type="button">+</button>
+        </div>
+      </div>
+      <div class="weight-item">
+        <span class="w-name">强调</span>
+        <div class="mini-step">
+          <button class="mini-btn" data-w="weightLead" data-d="-50" type="button">−</button>
+          <span class="w-val" id="weightLeadVal">700</span>
+          <button class="mini-btn" data-w="weightLead" data-d="50" type="button">+</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="row control-row">
+      <span class="label">字体</span>
+      <div class="segmented" id="fontSegmented">
+        <button class="seg-btn" data-font="page" type="button">网页</button>
+        <button class="seg-btn" data-font="sans" type="button">等线</button>
+        <button class="seg-btn" data-font="serif" type="button">衬线</button>
+      </div>
+    </div>
+
+    <div class="row control-row">
+      <span class="label">超链接去色</span>
+      <label class="switch small-sw">
+        <input type="checkbox" id="monoLinks" />
+        <span class="track"></span>
+      </label>
+    </div>
+
+    <div class="row control-row">
+      <span class="label">弱化引用与序号</span>
+      <label class="switch small-sw">
+        <input type="checkbox" id="muteCitations" />
+        <span class="track"></span>
+      </label>
+    </div>
+
+    <div class="divider"></div>
+
+    <button class="app-btn" id="openAppBtn" type="button">在 Rhythmic Reading 中打开</button>
+    <div class="toast" id="toast" hidden></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

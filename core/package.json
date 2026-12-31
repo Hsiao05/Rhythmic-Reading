@@ -1,0 +1,25 @@
+{
+  "name": "rhythmic-reading-core",
+  "version": "0.6.1",
+  "description": "Rhythmic Reading Core — offline reading cues and line-break suggestions",
+  "main": "./engine.js",
+  "module": "./index.mjs",
+  "types": "./engine.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./index.d.mts",
+        "default": "./index.mjs"
+      },
+      "require": {
+        "types": "./engine.d.ts",
+        "default": "./engine.js"
+      }
+    },
+    "./engine.js": "./engine.js"
+  },
+  "scripts": {
+    "test": "node tools/verify.cjs"
+  },
+  "private": true
+}

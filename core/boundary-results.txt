@@ -1,0 +1,40 @@
+{
+  file: 'engine.js',
+  native: true,
+  count: 500,
+  f1: 0.9613906909365749,
+  all: 5434,
+  matches: 5175,
+  long: 384,
+  longKept: 285
+}
+{
+  file: 'engine.js',
+  native: true,
+  count: 1000,
+  f1: 0.9531996179560649,
+  all: 10061,
+  matches: 9543,
+  long: 1377,
+  longKept: 1043
+}
+{
+  file: 'engine.js',
+  native: false,
+  count: 500,
+  f1: 0.94037046434915,
+  all: 5434,
+  matches: 5062,
+  long: 384,
+  longKept: 285
+}
+{
+  file: 'engine.js',
+  native: false,
+  count: 1000,
+  f1: 0.9393899204244032,
+  all: 10061,
+  matches: 9354,
+  long: 1377,
+  longKept: 1052
+}

@@ -1,0 +1,161 @@
+package prefs
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+const (
+	DefaultDensity     = 2   // 第 3 档
+	DefaultContrast    = 1   // 第 2 档
+	DefaultWeightBody  = 300 // 正文字重默认 Light
+	DefaultWeightMinor = 500 // 次强调字重默认 Medium
+	DefaultWeightLead  = 700 // 主强调字重默认 Bold
+)
+
+// Preferences stores persistent user reading settings.
+type Preferences struct {
+	Rapid            bool   `json:"rapid"`
+	Density          int    `json:"density"`           // 0..4 (1..5 档)
+	Contrast         int    `json:"contrast"`          // 0..3 (1..4 档)
+	FontZoom         int    `json:"font_zoom"`         // -4..12
+	Theme            string `json:"theme"`             // "auto", "light", "sepia", "dark"
+	Measure          string `json:"measure"`           // "auto", "short", "standard", "wide"
+	FontMode         string `json:"font_mode"`         // "sans" (等线) or "serif" (衬线)
+	SansFont         string `json:"sans_font"`         // "" = Noto Sans default
+	SerifFont        string `json:"serif_font"`        // "" = Noto Serif default
+	SansFontPath     string `json:"sans_font_path"`    // optional imported local sans font file
+	SerifFontPath    string `json:"serif_font_path"`   // optional imported local serif font file
+	WeightBody       int    `json:"weight_body"`       // custom non-emphasized weight (200..600)
+	WeightMinor      int    `json:"weight_minor"`      // custom secondary emphasis weight (300..700)
+	WeightLead       int    `json:"weight_lead"`       // custom primary emphasis weight (500..900)
+	Hotkey           string `json:"hotkey"`            // MyGo accelerator
+	HotkeyEnabled    bool   `json:"hotkey_enabled"`    // global selection lookup hotkey
+	RestoreClipboard bool   `json:"restore_clipboard"` // restore previous clipboard after capture
+}
+
+// DefaultHotkey returns the platform-native default global shortcut.
+func DefaultHotkey() string {
+	if runtime.GOOS == "darwin" {
+		return "Cmd+Shift+R"
+	}
+	return "Ctrl+Shift+R"
+}
+
+// Default returns sensible defaults calibrated for Noto Sans / Noto Serif.
+func Default() Preferences {
+	return Preferences{
+		Rapid:            true,
+		Density:          DefaultDensity,
+		Contrast:         DefaultContrast,
+		FontZoom:         0,
+		Theme:            "auto",
+		Measure:          "auto",
+		FontMode:         "sans",
+		SansFont:         "",
+		SerifFont:        "",
+		WeightBody:       DefaultWeightBody,
+		WeightMinor:      DefaultWeightMinor,
+		WeightLead:       DefaultWeightLead,
+		Hotkey:           DefaultHotkey(),
+		HotkeyEnabled:    true,
+		RestoreClipboard: true,
+	}
+}
+
+func configPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "RhythmicReading", "prefs.json"), nil
+}
+
+// Load reads saved preferences or returns Default().
+func Load() Preferences {
+	p := Default()
+	path, err := configPath()
+	if err != nil {
+		return p
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return p
+	}
+	_ = json.Unmarshal(data, &p)
+	p.Clamp()
+	return p
+}
+
+// Save writes preferences atomically to the user config directory.
+func (p Preferences) Save() error {
+	p.Clamp()
+	path, err := configPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// Clamp ensures all fields stay within valid bounds.
+func (p *Preferences) Clamp() {
+	if p.Density < 0 {
+		p.Density = 0
+	} else if p.Density > 4 {
+		p.Density = 4
+	}
+	if p.Contrast < 0 {
+		p.Contrast = 0
+	} else if p.Contrast > 3 {
+		p.Contrast = 3
+	}
+	if p.FontZoom < -4 {
+		p.FontZoom = -4
+	} else if p.FontZoom > 12 {
+		p.FontZoom = 12
+	}
+	switch p.Theme {
+	case "auto", "light", "sepia", "dark":
+	default:
+		p.Theme = "auto"
+	}
+	switch p.Measure {
+	case "auto", "short", "standard", "wide":
+	default:
+		p.Measure = "auto"
+	}
+	if p.FontMode != "serif" {
+		p.FontMode = "sans"
+	}
+	if p.WeightBody == 0 {
+		p.WeightBody = DefaultWeightBody
+	}
+	if p.WeightMinor == 0 {
+		p.WeightMinor = DefaultWeightMinor
+	}
+	if p.WeightLead == 0 {
+		p.WeightLead = DefaultWeightLead
+	}
+	p.WeightBody = clampWeight(p.WeightBody, 200, 600)
+	p.WeightMinor = clampWeight(p.WeightMinor, 300, 700)
+	p.WeightLead = clampWeight(p.WeightLead, 400, 900)
+}
+
+func clampWeight(w, lo, hi int) int {
+	if w < lo {
+		return lo
+	}
+	if w > hi {
+		return hi
+	}
+	return w
+}

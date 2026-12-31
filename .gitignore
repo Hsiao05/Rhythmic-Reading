@@ -1,0 +1,13 @@
+# Build outputs & temporary scratch directories
+outputs/
+tmp/
+work/
+.alma-snapshots/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
