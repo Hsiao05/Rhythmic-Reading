@@ -30,6 +30,48 @@
     { body: 0.52, minor: 0.78 }  // 4/4 锐利
   ];
 
+  // Low-saturation, paper-harmonious highlight color schemes (calibrated for light & dark pages)
+  const HIGHLIGHT_SCHEMES = {
+    ink: {
+      lightColor: 'currentColor', darkColor: 'currentColor',
+      light: [{ m: '4.2%', l: '8.8%' }, { m: '6.0%', l: '12.5%' }, { m: '8.2%', l: '16.5%' }, { m: '10.5%', l: '21.0%' }],
+      dark:  [{ m: '4.8%', l: '9.6%' }, { m: '6.8%', l: '13.6%' }, { m: '9.2%', l: '18.2%' }, { m: '11.8%', l: '23.0%' }]
+    },
+    slate: {
+      lightColor: 'rgb(62, 96, 134)', darkColor: 'rgb(142, 178, 214)',
+      light: [{ m: '5.0%', l: '10.2%' }, { m: '7.2%', l: '14.5%' }, { m: '9.6%', l: '19.2%' }, { m: '12.4%', l: '24.2%' }],
+      dark:  [{ m: '6.0%', l: '12.0%' }, { m: '8.5%', l: '17.0%' }, { m: '11.2%', l: '22.2%' }, { m: '14.2%', l: '27.8%' }]
+    },
+    sage: {
+      lightColor: 'rgb(66, 108, 88)', darkColor: 'rgb(144, 188, 162)',
+      light: [{ m: '5.0%', l: '10.2%' }, { m: '7.2%', l: '14.5%' }, { m: '9.6%', l: '19.2%' }, { m: '12.4%', l: '24.2%' }],
+      dark:  [{ m: '6.0%', l: '12.0%' }, { m: '8.5%', l: '17.0%' }, { m: '11.2%', l: '22.2%' }, { m: '14.2%', l: '27.8%' }]
+    },
+    sand: {
+      lightColor: 'rgb(154, 114, 56)', darkColor: 'rgb(214, 180, 122)',
+      light: [{ m: '6.0%', l: '11.8%' }, { m: '8.5%', l: '16.8%' }, { m: '11.4%', l: '22.0%' }, { m: '14.6%', l: '27.6%' }],
+      dark:  [{ m: '5.6%', l: '11.2%' }, { m: '8.0%', l: '16.0%' }, { m: '10.6%', l: '21.0%' }, { m: '13.5%', l: '26.5%' }]
+    },
+    mauve: {
+      lightColor: 'rgb(122, 88, 118)', darkColor: 'rgb(190, 156, 188)',
+      light: [{ m: '5.2%', l: '10.5%' }, { m: '7.5%', l: '15.0%' }, { m: '10.0%', l: '19.6%' }, { m: '12.8%', l: '24.8%' }],
+      dark:  [{ m: '6.0%', l: '12.0%' }, { m: '8.5%', l: '17.0%' }, { m: '11.2%', l: '22.2%' }, { m: '14.2%', l: '27.8%' }]
+    }
+  };
+
+  function detectDarkPage() {
+    try {
+      const sampleEl = document.querySelector('article p, main p, [data-rr-block], p') || document.body || document.documentElement;
+      const col = sampleEl ? getComputedStyle(sampleEl).color : '';
+      const m = col && col.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      if (m) {
+        const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+        return lum > 140;
+      }
+    } catch {}
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+
   const weightProfileCache = new Map();
 
   const state = {
@@ -37,6 +79,9 @@
     settings: {
       density: 2,
       contrast: 1,
+      emphasisMode: 'weight',
+      highlightColor: 'ink',
+      highlightEnglish: false,
       weightBody: 300,
       weightMinor: 500,
       weightLead: 700,
@@ -68,6 +113,34 @@
   function quoteFontName(raw) {
     const cleaned = String(raw || '').replace(/["'\\;{}<>]/g, '').trim();
     if (!cleaned) return '';
+    if (s.emphasisMode === 'highlight') {
+      const hlEn = Boolean(s.highlightEnglish);
+      const targets = hlEn ? '.rr-cjk, .rr-lat' : '.rr-cjk';
+      const minorTargets = hlEn ? '.rr-cjk.rr-minor, .rr-lat.rr-minor' : '.rr-cjk.rr-minor';
+      const leadTargets = hlEn ? '.rr-cjk.rr-lead, .rr-lat.rr-lead' : '.rr-cjk.rr-lead';
+      const scaleExpr = hlEn ? '1' : 'var(--rr-hl-scale, 1)';
+      extra += `
+        ${targets} {
+          font-weight: inherit !important;
+          font-variation-settings: normal !important;
+          -webkit-text-stroke-width: 0 !important;
+          opacity: 1 !important;
+        }
+        ${minorTargets} {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-minor, 6%) * ${scaleExpr}), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
+        ${leadTargets} {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-lead, 12.5%) * ${scaleExpr}), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }`;
+    }
     return `"${cleaned}"`;
   }
 
@@ -287,6 +360,34 @@
           font-weight: 400;
         }`;
     }
+    if (s.emphasisMode === 'highlight') {
+      const hlEn = Boolean(s.highlightEnglish);
+      const targets = hlEn ? '.rr-cjk, .rr-lat' : '.rr-cjk';
+      const minorTargets = hlEn ? '.rr-cjk.rr-minor, .rr-lat.rr-minor' : '.rr-cjk.rr-minor';
+      const leadTargets = hlEn ? '.rr-cjk.rr-lead, .rr-lat.rr-lead' : '.rr-cjk.rr-lead';
+      const scaleExpr = hlEn ? '1' : 'var(--rr-hl-scale, 1)';
+      extra += `
+        ${targets} {
+          font-weight: inherit !important;
+          font-variation-settings: normal !important;
+          -webkit-text-stroke-width: 0 !important;
+          opacity: 1 !important;
+        }
+        ${minorTargets} {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-minor, 6%) * ${scaleExpr}), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
+        ${leadTargets} {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-lead, 12.5%) * ${scaleExpr}), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }`;
+    }
     return `
       [data-rr-block] strong,
       [data-rr-block] b {
@@ -368,6 +469,43 @@
           -webkit-text-stroke-color: currentColor;
           opacity: var(--rr-fade-lead, 1) !important;
         }
+        html.rr-active.rr-mode-highlight .rr-cjk,
+        html.rr-active.rr-mode-highlight.rr-hl-en .rr-lat {
+          font-weight: inherit !important;
+          font-variation-settings: normal !important;
+          -webkit-text-stroke-width: 0 !important;
+          opacity: 1 !important;
+        }
+        html.rr-active.rr-mode-highlight .rr-cjk.rr-minor {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-minor, 6%) * var(--rr-hl-scale, 1)), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
+        html.rr-active.rr-mode-highlight .rr-cjk.rr-lead {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) calc(var(--rr-hl-lead, 12.5%) * var(--rr-hl-scale, 1)), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
+        html.rr-active.rr-mode-highlight.rr-hl-en .rr-cjk.rr-minor,
+        html.rr-active.rr-mode-highlight.rr-hl-en .rr-lat.rr-minor {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) var(--rr-hl-minor, 6%), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
+        html.rr-active.rr-mode-highlight.rr-hl-en .rr-cjk.rr-lead,
+        html.rr-active.rr-mode-highlight.rr-hl-en .rr-lat.rr-lead {
+          background-color: color-mix(in srgb, var(--rr-hl-color, currentColor) var(--rr-hl-lead, 12.5%), transparent) !important;
+          border-radius: 3px;
+          padding: 0.04em 0;
+          box-decoration-break: clone;
+          -webkit-box-decoration-break: clone;
+        }
         html.rr-active.rr-font-override [data-rr-block] {
           font-family: var(--rr-font-stack) !important;
         }
@@ -404,6 +542,10 @@
     const s = state.settings;
     const cIdx = Math.max(0, Math.min(CONTRAST_OPACITY.length - 1, Number(s.contrast) || 0));
     const curve = CONTRAST_OPACITY[cIdx];
+    const scheme = HIGHLIGHT_SCHEMES[s.highlightColor] || HIGHLIGHT_SCHEMES.ink;
+    const isDarkPage = detectDarkPage();
+    const hlColor = isDarkPage ? scheme.darkColor : scheme.lightColor;
+    const hlPair = (isDarkPage ? scheme.dark : scheme.light)[cIdx];
     const wBody = clampWeight(s.weightBody, 300);
     const wMinor = Math.max(wBody, clampWeight(s.weightMinor, 500));
     const wLead = Math.max(wMinor, clampWeight(s.weightLead, 700));
@@ -440,7 +582,12 @@
 
     root.style.setProperty('--rr-op-body', String(curve.body));
     root.style.setProperty('--rr-op-minor', String(curve.minor));
+    root.style.setProperty('--rr-hl-color', hlColor);
+    root.style.setProperty('--rr-hl-minor', hlPair.m);
+    root.style.setProperty('--rr-hl-lead', hlPair.l);
 
+    root.classList.toggle('rr-mode-highlight', s.emphasisMode === 'highlight');
+    root.classList.toggle('rr-hl-en', Boolean(s.highlightEnglish));
     root.classList.toggle('rr-mono-links', s.monoLinks !== false);
     root.classList.toggle('rr-mute-meta', s.muteCitations !== false);
 
@@ -626,9 +773,13 @@
       if (wrap.parentNode) wrap.parentNode.replaceChild(tn, wrap);
     }
     const blocks = container.querySelectorAll('[data-rr-block]');
-    for (const b of blocks) b.removeAttribute('data-rr-block');
+    for (const b of blocks) {
+      b.removeAttribute('data-rr-block');
+      b.style.removeProperty('--rr-hl-scale');
+    }
     if (container.nodeType === 1 && container.hasAttribute('data-rr-block')) {
       container.removeAttribute('data-rr-block');
+      container.style.removeProperty('--rr-hl-scale');
     }
   }
 
@@ -735,6 +886,55 @@
 
     const classNames = ['rr-body', 'rr-minor', 'rr-lead', 'rr-cit'];
 
+    // Classify script per UTF-16 code unit (1=latin, 2=cjk/non-latin, 3=isolated space)
+    // and compute mixed-script wash attenuation so Chinese washes never overpower Bionic English.
+    const scriptClass = new Uint8Array(combined.length);
+    let cjkCount = 0;
+    let latinCount = 0;
+    for (let i = 0; i < combined.length; ) {
+      const cp = combined.codePointAt(i);
+      const step = cp > 0xFFFF ? 2 : 1;
+      const ch = step === 2 ? combined.slice(i, i + 2) : combined[i];
+      let sc = 0;
+      if (charClass[i] >= 1 && charClass[i] <= 2 && (ch === ' ' || ch === '\t' || ch === '\u00A0')) {
+        sc = 3;
+      } else if (/\p{Script=Latin}/u.test(ch)) {
+        sc = 1;
+        latinCount++;
+      } else if (
+        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch) ||
+        (cp >= 0x3000 && cp <= 0x303F) ||
+        (cp >= 0xFF00 && cp <= 0xFFEF)
+      ) {
+        sc = 2;
+        if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch)) {
+          cjkCount++;
+        }
+      }
+      scriptClass[i] = sc;
+      if (step === 2) scriptClass[i + 1] = sc;
+      i += step;
+    }
+    let lastExp = 0;
+    for (let i = 0; i < scriptClass.length; i++) {
+      if (scriptClass[i] === 1 || scriptClass[i] === 2) lastExp = scriptClass[i];
+      else if (scriptClass[i] === 0 && lastExp) scriptClass[i] = lastExp;
+    }
+    let nextExp = 0;
+    for (let i = scriptClass.length - 1; i >= 0; i--) {
+      if (scriptClass[i] === 1 || scriptClass[i] === 2) nextExp = scriptClass[i];
+      else if (scriptClass[i] === 0) scriptClass[i] = nextExp || 2;
+    }
+
+    if (cjkCount > 0 && latinCount >= 4) {
+      const ratio = latinCount / (cjkCount + latinCount);
+      if (ratio > 0.05) {
+        const t = Math.min(1, (ratio - 0.05) / 0.40);
+        const scale = 1 - 0.42 * t;
+        blockEl.style.setProperty('--rr-hl-scale', scale.toFixed(3));
+      }
+    }
+
     for (const seg of segments) {
       const { node, start, end, text } = seg;
       if (!text.trim()) continue;
@@ -744,20 +944,29 @@
       wrap.className = 'rr-wrap';
       wrap.dataset.rrOrig = text;
 
+      const spanKey = (idx) => (charClass[idx] === 3 ? 30 : charClass[idx] * 10 + scriptClass[idx]);
       let runStart = start;
-      let runCode = charClass[start];
+      let runKey = spanKey(start);
       for (let i = start + 1; i <= end; i++) {
-        const code = i < end ? charClass[i] : -1;
-        if (code !== runCode) {
+        const k = i < end ? spanKey(i) : -1;
+        if (k !== runKey) {
           const piece = combined.slice(runStart, i);
           if (piece) {
+            const code = charClass[runStart];
+            const sc = scriptClass[runStart];
             const sp = document.createElement('span');
-            sp.className = classNames[runCode] || 'rr-body';
+            if (code === 3) {
+              sp.className = 'rr-cit';
+            } else if (sc === 3) {
+              sp.className = 'rr-cjk rr-body';
+            } else {
+              sp.className = `${classNames[code] || 'rr-body'} ${sc === 1 ? 'rr-lat' : 'rr-cjk'}`;
+            }
             sp.textContent = piece;
             wrap.appendChild(sp);
           }
           runStart = i;
-          runCode = code;
+          runKey = k;
         }
       }
       node.parentNode.replaceChild(wrap, node);
@@ -790,9 +999,10 @@
       }
       unwrapContainer(document);
       const root = document.documentElement;
-      root.classList.remove('rr-active', 'rr-mono-links', 'rr-mute-meta', 'rr-font-override');
+      root.classList.remove('rr-active', 'rr-mode-highlight', 'rr-hl-en', 'rr-mono-links', 'rr-mute-meta', 'rr-font-override');
       for (const prop of [
         '--rr-font-stack', '--rr-op-body', '--rr-op-minor',
+        '--rr-hl-color', '--rr-hl-minor', '--rr-hl-lead',
         '--rr-w-body', '--rr-vf-body', '--rr-stroke-body', '--rr-fade-body',
         '--rr-w-minor', '--rr-vf-minor', '--rr-stroke-minor', '--rr-fade-minor',
         '--rr-w-lead', '--rr-vf-lead', '--rr-stroke-lead', '--rr-fade-lead'

@@ -787,6 +787,206 @@ func TestStickyViewportTableScrollbar(t *testing.T) {
 	tt.Frame()
 }
 
+func TestHighlightModeAndMixedScriptBalance(t *testing.T) {
+	p := prefs.Default()
+	p.Theme = "light"
+	if p.EmphasisMode != prefs.EmphasisWeight {
+		t.Fatalf("expected default EmphasisMode=%q, got %q", prefs.EmphasisWeight, p.EmphasisMode)
+	}
+
+	app := NewApp(p, Callbacks{})
+	md := `# 色块模式与中英文混排测试
+
+深度阅读的难点不在于识字，而在于在长句推进时保持稳定的视觉节律。通过自研独立引擎提取语义锚点，我们可以在不改变中文字重、不降低文字透明度的前提下，仅用同色系、深浅不同的柔和色块，让视线自然落在关键信息上。
+
+在构建高吞吐量 Distributed Systems 时，合理设计 Consensus Algorithm 与 Backpressure 机制至关重要。现代 Transformer 架构通过 Self-Attention 捕捉长距离上下文依赖，结合 KV Cache 与 Continuous Batching 显著降低推理延迟。
+
+The core principle of balanced bilingual typography is ensuring that subtle background washes behind Chinese anchors complement Bionic-bolded English prefixes without visually overpowering them during rapid scanning.`
+	app.SetDocument(doc.ParseMarkdown(md, ""))
+
+	tt := ui.NewTester(app.View, 980, 680)
+	// Hover left edge to reveal the floating capsule rail
+	tt.Move(14, 240)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+
+	// Verify mode switch sits strictly between "对比" capsule and "设置" button
+	contrastRect, okC := tt.Find("对比")
+	weightRect, okW := tt.Find("字重模式")
+	hlRect, okH := tt.Find("色块模式")
+	settingsRect, okS := tt.Find("设置")
+	if !okC || !okW || !okH || !okS {
+		t.Fatalf("missing rail buttons: contrast=%v weight=%v hl=%v settings=%v", okC, okW, okH, okS)
+	}
+	if !(contrastRect.Y+contrastRect.H <= weightRect.Y && weightRect.Y < hlRect.Y && hlRect.Y+hlRect.H <= settingsRect.Y) {
+		t.Fatalf("expected mode toggle strictly between 对比 and 设置: contrastY=%.1f..%.1f weightY=%.1f hlY=%.1f..%.1f settingsY=%.1f",
+			contrastRect.Y, contrastRect.Y+contrastRect.H, weightRect.Y, hlRect.Y, hlRect.Y+hlRect.H, settingsRect.Y)
+	}
+
+	// Verify equal-sized native 30x30 buttons with concentric 4px gap
+	if weightRect.W < 29 || weightRect.H < 29 || hlRect.W < 29 || hlRect.H < 29 {
+		t.Fatalf("expected full-size 30x30 mode buttons, got weight=%.1fx%.1f hl=%.1fx%.1f",
+			weightRect.W, weightRect.H, hlRect.W, hlRect.H)
+	}
+	if app.Prefs.HighlightColor != prefs.HighlightColorInk || app.Prefs.HighlightEnglish {
+		t.Fatalf("unexpected highlight defaults: color=%q en=%v", app.Prefs.HighlightColor, app.Prefs.HighlightEnglish)
+	}
+
+	saveShot(t, tt, "preview_v13_weight_mode.png")
+
+	// Switch to 色块模式 via left rail click
+	if err := tt.Click("色块模式"); err != nil {
+		t.Fatalf("click 色块模式 failed: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if app.Prefs.EmphasisMode != prefs.EmphasisHighlight {
+		t.Fatalf("expected EmphasisMode=%q after clicking 色块模式, got %q", prefs.EmphasisHighlight, app.Prefs.EmphasisMode)
+	}
+	saveShot(t, tt, "preview_v13_highlight_ink.png")
+
+	// Open settings popover to verify 色块色系 swatches & 色块模式用于英文 switch
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("open settings failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("色块色系") || !tt.HasText("色块模式用于英文") {
+		t.Fatalf("missing highlight settings controls; texts=%v", tt.Texts())
+	}
+	saveShot(t, tt, "preview_v13_settings_popover.png")
+
+	// Pick low-saturation 雾蓝 scheme and close popover to inspect visual balance with Bionic English
+	if err := tt.Click("雾蓝"); err != nil {
+		t.Fatalf("click 雾蓝 swatch failed: %v", err)
+	}
+	tt.Frame()
+	if app.Prefs.HighlightColor != prefs.HighlightColorBlue {
+		t.Fatalf("expected HighlightColor=%q, got %q", prefs.HighlightColorBlue, app.Prefs.HighlightColor)
+	}
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("close settings failed: %v", err)
+	}
+	tt.Frame()
+	saveShot(t, tt, "preview_v13_highlight_slate.png")
+
+	// Verify span-level invariants for pure Chinese vs mixed CJK+English in highlight mode
+	app.Prefs.HighlightColor = prefs.HighlightColorInk
+	tt.Frame()
+	pal := ResolvePalette(app.Prefs, false)
+	purePara := "深度阅读的难点不在于识字，而在于在长句推进时保持稳定的视觉节律，让视线自然落在关键信息上。"
+	mixedPara := "在构建高吞吐量 Distributed Systems 时，合理设计 Consensus Algorithm 与 Backpressure 机制至关重要。现代 Transformer 架构通过 Self-Attention 捕捉长距离依赖。"
+	pureComp := engine.PrepareParagraphs([]string{purePara}).Compose(engine.ComposeOptions{Rapid: true, Density: 2, Columns: 32})[0]
+	mixedComp := engine.PrepareParagraphs([]string{mixedPara}).Compose(engine.ComposeOptions{Rapid: true, Density: 2, Columns: 32})[0]
+
+	pureSpans := BuildRhythmicSpans(doc.Block{Kind: doc.BlockParagraph, Text: purePara}, pureComp, pal, true, 20)
+	mixedSpans := BuildRhythmicSpans(doc.Block{Kind: doc.BlockParagraph, Text: mixedPara}, mixedComp, pal, true, 20)
+
+	var pureMaxBgA, pureMinNonZeroBgA uint8 = 0, 255
+	for _, sp := range pureSpans {
+		if sp.Weight != pal.HighlightWeight {
+			t.Fatalf("pure CJK highlight span %q altered weight: got %d, want uniform %d", sp.Text, sp.Weight, pal.HighlightWeight)
+		}
+		if sp.Color != pal.HighlightInk {
+			t.Fatalf("pure CJK highlight span %q altered ink color: got %v, want uniform %v", sp.Text, sp.Color, pal.HighlightInk)
+		}
+		if sp.Background.A > 0 {
+			if sp.Background.A > pureMaxBgA {
+				pureMaxBgA = sp.Background.A
+			}
+			if sp.Background.A < pureMinNonZeroBgA {
+				pureMinNonZeroBgA = sp.Background.A
+			}
+		}
+	}
+	if pureMaxBgA == 0 || pureMinNonZeroBgA == 255 || pureMaxBgA <= pureMinNonZeroBgA {
+		t.Fatalf("expected two distinct non-zero highlight wash tiers on pure CJK, got min=%d max=%d", pureMinNonZeroBgA, pureMaxBgA)
+	}
+
+	var mixedCJKMaxBgA uint8
+	hasLatinBold := false
+	for _, sp := range mixedSpans {
+		hasLat := false
+		hasCJK := false
+		for _, r := range sp.Text {
+			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+				hasLat = true
+			} else if r >= 0x4E00 && r <= 0x9FFF {
+				hasCJK = true
+			}
+		}
+		if hasLat {
+			if sp.Background.A > 0 {
+				t.Fatalf("English span %q must NOT have highlight background block when HighlightEnglish is off", sp.Text)
+			}
+			if sp.Weight >= pal.MinorWeight {
+				hasLatinBold = true
+			}
+		}
+		if hasCJK {
+			if sp.Weight != pal.HighlightWeight {
+				t.Fatalf("mixed CJK span %q must keep uniform weight %d, got %d", sp.Text, pal.HighlightWeight, sp.Weight)
+			}
+			if sp.Background.A > mixedCJKMaxBgA {
+				mixedCJKMaxBgA = sp.Background.A
+			}
+		}
+	}
+	if !hasLatinBold {
+		t.Fatalf("expected English words in mixed paragraph to keep Bionic bolding when HighlightEnglish is off")
+	}
+	if mixedCJKMaxBgA == 0 || mixedCJKMaxBgA >= pureMaxBgA {
+		t.Fatalf("expected mixed CJK+English wash alpha (%d) to be attenuated below pure CJK (%d)", mixedCJKMaxBgA, pureMaxBgA)
+	}
+
+	// Enable 色块模式用于英文 and verify English receives highlight washes without bolding
+	app.Prefs.HighlightEnglish = true
+	app.Prefs.HighlightColor = prefs.HighlightColorSand
+	app.alignedKey = ""
+	tt.Frame()
+	saveShot(t, tt, "preview_v13_highlight_en_sand.png")
+
+	palEn := ResolvePalette(app.Prefs, false)
+	mixedEnSpans := BuildRhythmicSpans(doc.Block{Kind: doc.BlockParagraph, Text: mixedPara}, mixedComp, palEn, true, 20)
+	hasLatinWash := false
+	for _, sp := range mixedEnSpans {
+		hasLat := false
+		for _, r := range sp.Text {
+			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+				hasLat = true
+				break
+			}
+		}
+		if hasLat {
+			if sp.Weight != palEn.HighlightWeight {
+				t.Fatalf("English span %q should use uniform weight %d when HighlightEnglish is on, got %d", sp.Text, palEn.HighlightWeight, sp.Weight)
+			}
+			if sp.Background.A > 0 {
+				hasLatinWash = true
+			}
+		}
+	}
+	if !hasLatinWash {
+		t.Fatalf("expected English spans to receive highlight wash when HighlightEnglish is on")
+	}
+
+	// Capture dark theme with 雾蓝 swatch for visual verification
+	app.Prefs.HighlightEnglish = false
+	app.Prefs.HighlightColor = prefs.HighlightColorBlue
+	app.Prefs.Theme = "dark"
+	app.alignedKey = ""
+	tt.Frame()
+	saveShot(t, tt, "preview_v13_highlight_dark_slate.png")
+
+	// Toggle back to 字重模式
+	if err := tt.Click("字重模式"); err != nil {
+		t.Fatalf("click 字重模式 failed: %v", err)
+	}
+	tt.Frame()
+	if app.Prefs.EmphasisMode != prefs.EmphasisWeight {
+		t.Fatalf("expected EmphasisMode=%q after clicking 字重模式, got %q", prefs.EmphasisWeight, app.Prefs.EmphasisMode)
+	}
+}
+
 func saveShot(t *testing.T, tester *ui.Tester, name string) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "..", "tmp")

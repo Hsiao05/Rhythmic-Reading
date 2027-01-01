@@ -265,13 +265,25 @@ func walkHTMLBlocks(n *html.Node, d *Document, listDepth int, filterNoise bool) 
 	var plainBuf strings.Builder
 
 	flushInline := func() {
-		plain := cleanSpaces(plainBuf.String())
-		if plain != "" {
-			d.Blocks = append(d.Blocks, Block{
-				Kind:    BlockParagraph,
-				Text:    plain,
-				Inlines: trimInlines(inlineBuf),
-			})
+		inls := trimInlines(inlineBuf)
+		if isPureMathInlines(inls) {
+			plain := strings.TrimSpace(plainBuf.String())
+			if plain != "" {
+				d.Blocks = append(d.Blocks, Block{
+					Kind:    BlockMath,
+					Text:    plain,
+					Inlines: inls,
+				})
+			}
+		} else {
+			plain := cleanSpaces(plainBuf.String())
+			if plain != "" {
+				d.Blocks = append(d.Blocks, Block{
+					Kind:    BlockParagraph,
+					Text:    plain,
+					Inlines: inls,
+				})
+			}
 		}
 		inlineBuf = nil
 		plainBuf.Reset()
@@ -287,6 +299,26 @@ func walkHTMLBlocks(n *html.Node, d *Document, listDepth int, filterNoise bool) 
 			continue
 		}
 		if c.Type != html.ElementNode {
+			continue
+		}
+		// Intercept math containers BEFORE noiseTagSet / isNoiseNode so Wikipedia
+		// <span class="mwe-math-element">, <math>, KaTeX, MathJax, and <script type="math/tex">
+		// are never dropped as hidden/script noise!
+		if isMathContainer(c) {
+			inls, pl := extractMathNode(c)
+			if strings.TrimSpace(pl) != "" {
+				if isDisplayMathNode(c) || strings.Contains(pl, "\n") {
+					flushInline()
+					d.Blocks = append(d.Blocks, Block{
+						Kind:    BlockMath,
+						Text:    strings.TrimSpace(pl),
+						Inlines: trimInlines(inls),
+					})
+				} else {
+					inlineBuf = append(inlineBuf, inls...)
+					plainBuf.WriteString(pl)
+				}
+			}
 			continue
 		}
 		if noiseTagSet[c.Data] || (filterNoise && isNoiseNode(c)) {
@@ -313,9 +345,16 @@ func walkHTMLBlocks(n *html.Node, d *Document, listDepth int, filterNoise bool) 
 			}
 		case "p":
 			inlines, plain := collectHTMLInlines(c, Inline{})
-			plain = cleanSpaces(plain)
-			if plain != "" {
-				d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: plain, Inlines: inlines})
+			if isPureMathInlines(inlines) {
+				plain = strings.TrimSpace(plain)
+				if plain != "" {
+					d.Blocks = append(d.Blocks, Block{Kind: BlockMath, Text: plain, Inlines: inlines})
+				}
+			} else {
+				plain = cleanSpaces(plain)
+				if plain != "" {
+					d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: plain, Inlines: inlines})
+				}
 			}
 		case "blockquote":
 			inlines, plain := collectHTMLInlines(c, Inline{})
@@ -359,9 +398,16 @@ func walkHTMLBlocks(n *html.Node, d *Document, listDepth int, filterNoise bool) 
 				walkHTMLBlocks(c, d, listDepth, filterNoise)
 			} else {
 				inlines, plain := collectHTMLInlines(c, Inline{})
-				plain = cleanSpaces(plain)
-				if plain != "" {
-					d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: plain, Inlines: inlines})
+				if isPureMathInlines(inlines) {
+					plain = strings.TrimSpace(plain)
+					if plain != "" {
+						d.Blocks = append(d.Blocks, Block{Kind: BlockMath, Text: plain, Inlines: inlines})
+					}
+				} else {
+					plain = cleanSpaces(plain)
+					if plain != "" {
+						d.Blocks = append(d.Blocks, Block{Kind: BlockParagraph, Text: plain, Inlines: inlines})
+					}
 				}
 			}
 		}
@@ -370,7 +416,13 @@ func walkHTMLBlocks(n *html.Node, d *Document, listDepth int, filterNoise bool) 
 }
 
 func collectSingleInlineNode(el *html.Node, st Inline) ([]Inline, string) {
-	if el.Type != html.ElementNode || noiseTagSet[el.Data] {
+	if el.Type != html.ElementNode {
+		return nil, ""
+	}
+	if isMathContainer(el) {
+		return extractMathNode(el)
+	}
+	if noiseTagSet[el.Data] {
 		return nil, ""
 	}
 	if el.Data == "br" {
@@ -399,7 +451,7 @@ func hasBlockChildren(n *html.Node) bool {
 		if c.Type == html.ElementNode {
 			switch c.Data {
 			case "div", "section", "article", "main", "p", "h1", "h2", "h3", "h4", "h5", "h6",
-				"ul", "ol", "blockquote", "pre", "table", "hr", "header", "figure":
+				"ul", "ol", "blockquote", "pre", "table", "hr", "header", "figure", "dl", "dt", "dd":
 				return true
 			}
 			if hasBlockChildren(c) {
@@ -472,6 +524,14 @@ func collectHTMLInlines(n *html.Node, st Inline) ([]Inline, string) {
 					plain.WriteString(txt)
 				}
 			case html.ElementNode:
+				if isMathContainer(c) {
+					inls, pl := extractMathNode(c)
+					if pl != "" {
+						out = append(out, inls...)
+						plain.WriteString(pl)
+					}
+					continue
+				}
 				if noiseTagSet[c.Data] {
 					continue
 				}
@@ -519,9 +579,16 @@ func nodePlainText(n *html.Node) string {
 	walk = func(cur *html.Node) {
 		if cur.Type == html.TextNode {
 			b.WriteString(cur.Data)
-		} else if cur.Type == html.ElementNode && !noiseTagSet[cur.Data] {
-			for c := cur.FirstChild; c != nil; c = c.NextSibling {
-				walk(c)
+		} else if cur.Type == html.ElementNode {
+			if isMathContainer(cur) {
+				_, pl := extractMathNode(cur)
+				b.WriteString(pl)
+				return
+			}
+			if !noiseTagSet[cur.Data] {
+				for c := cur.FirstChild; c != nil; c = c.NextSibling {
+					walk(c)
+				}
 			}
 		}
 	}

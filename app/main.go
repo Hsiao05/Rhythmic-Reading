@@ -123,7 +123,9 @@ func main() {
 		if win != nil && (strings.HasPrefix(strings.TrimSpace(input), "http://") || strings.HasPrefix(strings.TrimSpace(input), "https://")) {
 			win.Update(func() { app.SetStatus("正在加载网页…") })
 		}
-		d, err := doc.LoadPasted(input, htmlFallback, title)
+		d, err := doc.LoadPastedWithOptions(input, htmlFallback, title, doc.PasteOptions{
+			Markdown: app.Prefs.PasteMarkdown,
+		})
 		if err != nil {
 			if win != nil {
 				win.Update(func() { app.SetStatus("加载失败：" + err.Error()) })
@@ -231,7 +233,9 @@ func main() {
 					bringMainToFront()
 					return
 				}
-				d, err := doc.LoadPasted(res.Text, res.HTML, "")
+				d, err := doc.LoadPastedWithOptions(res.Text, res.HTML, "", doc.PasteOptions{
+					Markdown: app.Prefs.PasteMarkdown,
+				})
 				if err != nil || d == nil {
 					return
 				}
@@ -253,8 +257,15 @@ func main() {
 			}
 		},
 		OnOpenDialog:   openFileDialog,
-		OnImportFont:   func(mode string) { importFontDialog(win, mode) },
-		OnPasteSubmit:  func(text string) { openPastedOrURL(text, "", "") },
+		OnImportFont:  func(mode string) { importFontDialog(win, mode) },
+		OnPasteSubmit: func(text string) { openPastedOrURL(text, "", "") },
+		OnClipboardPaste: func() {
+			text := mygo.Clipboard.ReadText()
+			html := mygo.Clipboard.ReadHTML()
+			if strings.TrimSpace(text) != "" || strings.TrimSpace(html) != "" {
+				openPastedOrURL(text, html, "")
+			}
+		},
 		OnOpenLink:     func(u string) { _ = mygo.Shell.OpenExternal(u) },
 		OnOpenDefault:  openDefault,
 		OnResizeStart: func() {

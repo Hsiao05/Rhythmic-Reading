@@ -41,6 +41,33 @@
       <span class="badge" id="contrastVal">2/4</span>
     </div>
 
+    <div class="row control-row">
+      <span class="label">模式</span>
+      <div class="segmented" id="modeSegmented">
+        <button class="seg-btn" data-mode="weight" type="button">字重</button>
+        <button class="seg-btn" data-mode="highlight" type="button">色块</button>
+      </div>
+    </div>
+
+    <div class="row control-row">
+      <span class="label">色块色系</span>
+      <div class="swatch-group" id="hlColorGroup">
+        <button class="swatch-btn" data-hl="ink" type="button" title="墨色" aria-label="墨色"><span class="swatch-dot" style="background:#787880"></span></button>
+        <button class="swatch-btn" data-hl="slate" type="button" title="雾蓝" aria-label="雾蓝"><span class="swatch-dot" style="background:#7d99b5"></span></button>
+        <button class="swatch-btn" data-hl="sage" type="button" title="青灰" aria-label="青灰"><span class="swatch-dot" style="background:#7fa390"></span></button>
+        <button class="swatch-btn" data-hl="sand" type="button" title="暖沙" aria-label="暖沙"><span class="swatch-dot" style="background:#bda072"></span></button>
+        <button class="swatch-btn" data-hl="mauve" type="button" title="烟紫" aria-label="烟紫"><span class="swatch-dot" style="background:#a68aa3"></span></button>
+      </div>
+    </div>
+
+    <div class="row control-row">
+      <span class="label">色块模式用于英文</span>
+      <label class="switch small-sw">
+        <input type="checkbox" id="highlightEnglish" />
+        <span class="track"></span>
+      </label>
+    </div>
+
     <div class="divider"></div>
 
     <div class="row section-head">

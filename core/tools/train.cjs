@@ -31,7 +31,47 @@ const longChars = [...names]
   .filter(([c, n]) => n >= 4 && n / frequencies.get(c) > 0.32)
   .map((t) => t[0])
   .join('')
-function features(text, i, cuts) {
+const doubles = new Map(),
+  longer = new Set()
+require('./pairs.json').forEach((b, i) => {
+  for (let j = 0; j < b.length; j += 2) doubles.set(b.slice(j, j + 2), i + 1)
+})
+require('./lexicon.json').forEach((b, i) => {
+  for (let j = 0; j < b.length; j += 3 + i) longer.add(b.slice(j, j + 3 + i))
+})
+function hints(s) {
+  const start = new Uint8Array(s.length + 1),
+    end = start.slice(),
+    mid = start.slice()
+  for (let i = 0; i < s.length; i++) {
+    if (!/[\u3400-\u9fff]/.test(s[i])) continue
+    for (let n = 2; n <= 6 && i + n <= s.length; n++) {
+      if (!/[\u3400-\u9fff]/.test(s[i + n - 1])) break
+      const word = s.slice(i, i + n),
+        k = n === 2 ? doubles.get(word) : longer.has(word) ? n + 1 : 0
+      if (!k) continue
+      start[i] = k
+      end[i + n] = Math.max(k, end[i + n])
+      for (let j = i + 1; j < i + n; j++) mid[j] = Math.max(mid[j], k)
+    }
+  }
+  return { start, end, mid }
+}
+
+function features(text, i, cuts, h) {
+  const a = h.end[i],
+    b = h.mid[i],
+    c = h.start[i]
+  const extra = [
+    'A' + a + b + c,
+    'B' + a + b,
+    'C' + b + c,
+    'D' + b,
+    'E' + b + text[i - 1],
+    'F' + b + text[i],
+  ]
+  if (!fallback) extra.push('G' + +cuts.has(i) + b, 'H' + +cuts.has(i) + a + c)
+
   const left = text[i - 1],
     right = text[i],
     prev = text[i - 2] || '',
@@ -43,6 +83,7 @@ function features(text, i, cuts) {
   const mask = +longChars.includes(left) * 2 + +longChars.includes(right)
   if (fallback)
     return [
+      ...extra,
       '*',
       'm' + mask,
       'l' + left,
@@ -61,6 +102,7 @@ function features(text, i, cuts) {
       'e' + text.slice(i + 1, i + 3),
     ]
   return [
+    ...extra,
     split + '*',
     split + 's' + shape,
     split + 'm' + mask,
@@ -100,9 +142,10 @@ function examples(sentences) {
     for (const w of ws) gold.add((j += w.length))
     const cuts = fallback ? new Set() : new Set(Array.from(seg.segment(s), (t) => t.index))
     cuts.add(s.length)
+    const h = hints(s)
     for (let i = 1; i < s.length; i++)
       if (/^[\u3400-\u9fff]{2}$/.test(s.slice(i - 1, i + 1)))
-        result.push([+cuts.has(i), +gold.has(i), features(s, i, cuts)])
+        result.push([+cuts.has(i), +gold.has(i), features(s, i, cuts, h)])
   }
   return result
 }
@@ -129,10 +172,14 @@ function fit(entries) {
 }
 const ranked = fit(pool)
 console.log('longChars', longChars.length, trainSet.length)
-for (const size of [18000, 32000, 50000]) {
+for (const size of [fallback ? 50000 : 32000]) {
   const selected = fit(ranked.slice(0, size).map(({ k, n }) => ({ k, n, w: 0, avg: 0 })))
   const weights = Object.fromEntries(selected.map(({ k, avg }) => [k, Math.round(avg * 16)]))
-  const scores = devSet.map(([x, y, keys]) => [x, y, keys.reduce((a, k) => a + (weights[k] || 0), 0)])
+  const scores = devSet.map(([x, y, keys]) => [
+    x,
+    y,
+    keys.reduce((a, k) => a + (weights[k] || 0), 0),
+  ])
   const results = []
   for (const margin of [0, 2, 4, 6, 8, 10]) {
     let tp = 0,

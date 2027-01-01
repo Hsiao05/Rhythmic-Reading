@@ -24,12 +24,22 @@ const (
 	MinUIZoom          = 75  // 最小缩放 75%
 	MaxUIZoom          = 175 // 最大缩放 175%
 	UIZoomStep         = 5   // 每次步进 5%
+	EmphasisWeight     = "weight"    // 字重模式（默认）
+	EmphasisHighlight  = "highlight" // 色块模式（中文浅色块 + 英文 Bionic）
+	HighlightColorInk  = "ink"       // 墨色（默认）
+	HighlightColorBlue = "slate"     // 雾蓝
+	HighlightColorSage = "sage"      // 青灰
+	HighlightColorSand = "sand"      // 暖沙
+	HighlightColorMuv  = "mauve"     // 烟紫
 )
 
 // Preferences stores persistent user reading settings.
 type Preferences struct {
 	Rapid            bool   `json:"rapid"`
 	TableRapid       bool   `json:"table_rapid"`       // apply rhythmic cues inside table cells (default true)
+	EmphasisMode     string `json:"emphasis_mode"`     // "weight" (default) or "highlight"
+	HighlightColor   string `json:"highlight_color"`   // "ink" (default), "slate", "sage", "sand", "mauve"
+	HighlightEnglish bool   `json:"highlight_english"` // apply highlight blocks to English too (default false)
 	Density          int    `json:"density"`           // 0..4 (1..5 档)
 	Contrast         int    `json:"contrast"`          // 0..3 (1..4 档)
 	FontZoom         int    `json:"font_zoom"`         // -4..12
@@ -48,6 +58,7 @@ type Preferences struct {
 	Hotkey           string `json:"hotkey"`            // MyGo accelerator
 	HotkeyEnabled    bool   `json:"hotkey_enabled"`    // global selection lookup hotkey
 	RestoreClipboard bool   `json:"restore_clipboard"` // restore previous clipboard after capture
+	PasteMarkdown    bool   `json:"paste_markdown"`    // render pasted plain text as Markdown + LaTeX (default true)
 }
 
 // DefaultHotkey returns the platform-native default global shortcut.
@@ -63,6 +74,9 @@ func Default() Preferences {
 	return Preferences{
 		Rapid:            true,
 		TableRapid:       true,
+		EmphasisMode:     EmphasisWeight,
+		HighlightColor:   HighlightColorInk,
+		HighlightEnglish: false,
 		Density:          DefaultDensity,
 		Contrast:         DefaultContrast,
 		FontZoom:         0,
@@ -79,6 +93,7 @@ func Default() Preferences {
 		Hotkey:           DefaultHotkey(),
 		HotkeyEnabled:    true,
 		RestoreClipboard: true,
+		PasteMarkdown:    true,
 	}
 }
 
@@ -168,6 +183,14 @@ func (p *Preferences) Clamp() {
 	}
 	if p.FontMode != "serif" {
 		p.FontMode = "sans"
+	}
+	if p.EmphasisMode != EmphasisHighlight {
+		p.EmphasisMode = EmphasisWeight
+	}
+	switch p.HighlightColor {
+	case HighlightColorInk, HighlightColorBlue, HighlightColorSage, HighlightColorSand, HighlightColorMuv:
+	default:
+		p.HighlightColor = HighlightColorInk
 	}
 	if p.WeightBody == 0 {
 		p.WeightBody = DefaultWeightBody

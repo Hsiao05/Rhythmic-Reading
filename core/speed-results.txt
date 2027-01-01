@@ -1,0 +1,67 @@
+## old
+v24.24.0 78.3 arm64 1523144 808573
+load+first_short_ms 22.213625000000008 retained_approx_bytes 7314240
+median_ms {"prepare":100.53137500000003,"compose":15.328457999999955,"total":115.95812500000011,"newDensity":1.7031669999996666,"fullToFirst12":103.23391699999956}
+paragraphs 1333 first12_end 502
+manualSlice12_ms 0.8149916500000017 rows 12
+moving12_ms 0.006091968986384182 rows 12
+stable12_ms 0.0057825892586991215 rows 12
+cold_median_ms 144.566625
+goos: darwin
+goarch: arm64
+pkg: local/engine
+cpu: Apple M5
+BenchmarkAnalysis-10    	       4	 104487479 ns/op	42233732 B/op	  755686 allocs/op
+BenchmarkAnalysis-10    	       4	 101268604 ns/op	42275678 B/op	  755713 allocs/op
+BenchmarkAnalysis-10    	       4	 102001656 ns/op	42364402 B/op	  755762 allocs/op
+BenchmarkReflow-10      	     850	    470658 ns/op	 2608239 B/op	   12587 allocs/op
+BenchmarkReflow-10      	     879	    466942 ns/op	 2608233 B/op	   12587 allocs/op
+BenchmarkReflow-10      	     913	    467470 ns/op	 2608232 B/op	   12587 allocs/op
+BenchmarkFirst12-10     	       5	  75846200 ns/op	28021361 B/op	  661874 allocs/op
+BenchmarkFirst12-10     	       5	  75650100 ns/op	28088654 B/op	  661897 allocs/op
+BenchmarkFirst12-10     	       5	  75414842 ns/op	28003416 B/op	  661854 allocs/op
+BenchmarkMove12-10      	   95608	      4206 ns/op	   22750 B/op	     114 allocs/op
+BenchmarkMove12-10      	   95688	      4248 ns/op	   22751 B/op	     114 allocs/op
+BenchmarkMove12-10      	   95698	      4208 ns/op	   22751 B/op	     114 allocs/op
+PASS
+ok  	local/engine	8.562s
+## new
+v24.24.0 78.3 arm64 1609338 868140
+load+first_short_ms 19.96333299999999 retained_approx_bytes 3153840
+median_ms {"prepare":52.306332999999995,"compose":13.028958999999986,"total":65.56483400000002,"newDensity":1.495541000000003,"fullToFirst12":52.40954099999999}
+paragraphs 1333 first12_end 502
+manualSlice12_ms 0.3878697999999986 rows 12
+moving12_ms 0.006024741301058982 rows 12
+stable12_ms 0.0056853888048410475 rows 12
+page12_ms 0.3981708499999968 rows 12
+viewMoving12_ms 0.000894950832072631 rows 12
+viewStable12_ms 0.000009725419999999758 rows 12
+page_vs_full {"changed":1486,"any":14557,"total":48668}
+cold_median_ms 24.871167
+goos: darwin
+goarch: arm64
+pkg: rhythmic-reading/internal/engine
+cpu: Apple M5
+BenchmarkAnalysis-10        	       7	  51011238 ns/op	30824657 B/op	  103893 allocs/op
+BenchmarkAnalysis-10        	       7	  50905274 ns/op	30914651 B/op	  103908 allocs/op
+BenchmarkAnalysis-10        	       7	  50991774 ns/op	30901429 B/op	  103907 allocs/op
+BenchmarkReflow-10          	    1720	    226900 ns/op	 1320284 B/op	    2666 allocs/op
+BenchmarkReflow-10          	    1801	    223569 ns/op	 1320280 B/op	    2666 allocs/op
+BenchmarkReflow-10          	    1814	    225275 ns/op	 1320280 B/op	    2666 allocs/op
+BenchmarkFirst12-10         	      15	  25392506 ns/op	15620729 B/op	   54480 allocs/op
+BenchmarkFirst12-10         	      16	  25207292 ns/op	15606396 B/op	   54471 allocs/op
+BenchmarkFirst12-10         	      15	  25001331 ns/op	15616376 B/op	   54471 allocs/op
+BenchmarkMove12-10          	  198082	      1944 ns/op	   11085 B/op	      24 allocs/op
+BenchmarkMove12-10          	  201886	      2023 ns/op	   11084 B/op	      24 allocs/op
+BenchmarkMove12-10          	  184700	      2031 ns/op	   11090 B/op	      24 allocs/op
+BenchmarkPage12-10          	     907	    436716 ns/op	  327770 B/op	    1009 allocs/op
+BenchmarkPage12-10          	     972	    430956 ns/op	  327108 B/op	    1009 allocs/op
+BenchmarkPage12-10          	     970	    431002 ns/op	  327264 B/op	    1009 allocs/op
+BenchmarkStableWindow-10    	232440052	         1.806 ns/op	       0 B/op	       0 allocs/op
+BenchmarkStableWindow-10    	232702772	         1.804 ns/op	       0 B/op	       0 allocs/op
+BenchmarkStableWindow-10    	232614112	         1.802 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMovingWindow-10    	 1335423	       304.3 ns/op	    1830 B/op	       3 allocs/op
+BenchmarkMovingWindow-10    	 1315783	       311.0 ns/op	    1831 B/op	       3 allocs/op
+BenchmarkMovingWindow-10    	 1317954	       305.8 ns/op	    1831 B/op	       3 allocs/op
+PASS
+ok  	rhythmic-reading/internal/engine	9.200s

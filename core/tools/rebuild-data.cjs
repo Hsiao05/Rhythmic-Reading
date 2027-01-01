@@ -41,6 +41,10 @@ source = source.replace(
   /let packedLexicon=\[.*\]/,
   () => 'let packedLexicon=' + JSON.stringify(lexicon),
 )
+source = source.replace(
+  /let packedPairs=\[.*\]/,
+  () => 'let packedPairs=' + read('pairs.json').trim(),
+)
 const file = path.join(__dirname, 'candidate.cjs')
 fs.writeFileSync(file, source)
 console.log('Reproduces the distributed engine:', source === read('../engine.js'))

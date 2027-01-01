@@ -338,3 +338,150 @@ StartHTML:000000
 		t.Fatalf("expected code block (%v) and 3 list items (%d), blocks=%+v", hasCode, listCount, d.Blocks)
 	}
 }
+
+func TestPastedInlineDoubleDollarAndMarkdownToggle(t *testing.T) {
+	prompt := `原来的README还有像「$$\text{score}(k \to i) = \text{sum}[k] - 3.3 \cdot \left(1 - \frac{d_{k,i}}{\text{gap}}\right)^{1.4} + \text{value}_i - \text{penalty}_{\text{level}}$$」这样的算式，现在的新README关于底层实现原理写得是不是有点少`
+
+	// 1. Default PasteMarkdown=true renders inline $$...$$ cleanly as Math spans
+	d, err := LoadPastedWithOptions(prompt, "", "", PasteOptions{Markdown: true})
+	if err != nil {
+		t.Fatalf("LoadPastedWithOptions(Markdown=true) failed: %v", err)
+	}
+	if len(d.Blocks) != 1 || d.Blocks[0].Kind != BlockParagraph {
+		t.Fatalf("expected 1 paragraph block, got %+v", d.Blocks)
+	}
+	blk := d.Blocks[0]
+	if strings.Contains(blk.Text, "$$") || strings.Contains(blk.Text, `\text`) || strings.Contains(blk.Text, `\frac`) || strings.Contains(blk.Text, `\left`) {
+		t.Fatalf("raw LaTeX leaked into rendered text: %q", blk.Text)
+	}
+	for _, want := range []string{"score(k → i)", "3.3 ·", "1.4", "level"} {
+		if !strings.Contains(blk.Text, want) {
+			t.Fatalf("expected %q in rendered text, got %q", want, blk.Text)
+		}
+	}
+	hasMath, hasSup, hasSub := false, false, false
+	for _, in := range blk.Inlines {
+		if in.Math {
+			hasMath = true
+		}
+		if in.Math && in.Super && in.Text == "1.4" {
+			hasSup = true
+		}
+		if in.Math && in.Sub && in.Text == "level" {
+			hasSub = true
+		}
+	}
+	if !hasMath || !hasSup || !hasSub {
+		t.Fatalf("missing math/sup/sub spans: math=%v sup=%v sub=%v inlines=%+v", hasMath, hasSup, hasSub, blk.Inlines)
+	}
+
+	// 2. PasteMarkdown=false keeps raw literal text untouched
+	dPlain, err := LoadPastedWithOptions(prompt, "", "", PasteOptions{Markdown: false})
+	if err != nil {
+		t.Fatalf("LoadPastedWithOptions(Markdown=false) failed: %v", err)
+	}
+	if len(dPlain.Blocks) != 1 || !strings.Contains(dPlain.Blocks[0].Text, `$$\text{score}`) {
+		t.Fatalf("expected raw plain text when PasteMarkdown=false, got %+v", dPlain.Blocks)
+	}
+
+	// 3. Currency guard ($10 到 $20 stays literal) + asterisk inside math ($a * b + c * d$) stays intact
+	mixed := `价格在 $10 到 $20 之间，但公式 $a * b + c * d = \alpha_1$ 必须正常渲染。`
+	dm := ParseMarkdown(mixed, "")
+	if len(dm.Blocks) != 1 {
+		t.Fatalf("expected 1 block, got %+v", dm.Blocks)
+	}
+	if !strings.Contains(dm.Blocks[0].Text, "$10 到 $20") {
+		t.Fatalf("currency mistakenly parsed as math: %q", dm.Blocks[0].Text)
+	}
+	if !strings.Contains(dm.Blocks[0].Text, "α1") {
+		t.Fatalf("inline math with asterisks failed to render: %q", dm.Blocks[0].Text)
+	}
+}
+
+func TestWikipediaAndMathMLFormulas(t *testing.T) {
+	// Case 1: Full MediaWiki .mwe-math-element with <annotation encoding="application/x-tex"> and fallback <img>
+	wikiAnnotationHTML := `Version:0.9
+StartHTML:000000
+<!--StartFragment-->
+<p>当两角相同，和角公式简化为更简单的等式，称为<a href="https://zh.wikipedia.org/wiki/二倍角公式">二倍角公式</a>（或倍角公式）：</p>
+<dl><dd><span class="mwe-math-element"><span class="mwe-math-mathml-inline mwe-math-mathml-a11y" style="display: none;"><math xmlns="http://www.w3.org/1998/Math/MathML" alttext="{\displaystyle {\begin{aligned}\sin(2x)&amp;=2\sin x\cos x\\\cos(2x)&amp;=\cos ^{2}x-\sin ^{2}x\\\tan(2x)&amp;={\frac {2\tan x}{1-\tan ^{2}x}}\end{aligned}}}"><semantics><mrow><mtable><mtr><mtd><mi>sin</mi><mo>(</mo><mn>2</mn><mi>x</mi><mo>)</mo></mtd></mtr></mtable></mrow><annotation encoding="application/x-tex">{\displaystyle {\begin{aligned}\sin(2x)&amp;=2\sin x\cos x\\\cos(2x)&amp;=\cos ^{2}x-\sin ^{2}x\\\tan(2x)&amp;={\frac {2\tan x}{1-\tan ^{2}x}}\end{aligned}}}</annotation></semantics></math></span><img src="https://wikimedia.org/api/rest_v1/media/math/render/svg/abc" class="mwe-math-fallback-image-inline" aria-hidden="true" alt="{\displaystyle ...}"></span></dd></dl>
+<p>还有半角公式：</p>
+<dl><dd><span class="mwe-math-element"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow></mrow><annotation encoding="application/x-tex">{\displaystyle {\begin{aligned}\sin {\frac {x}{2}}&amp;=\pm {\sqrt {\frac {1-\cos x}{2}}}\\\cos {\frac {x}{2}}&amp;=\pm {\sqrt {\frac {1+\cos x}{2}}}\\\tan {\frac {x}{2}}&amp;=\pm {\sqrt {\frac {1-\cos x}{1+\cos x}}}={\frac {1-\cos x}{\sin x}}={\frac {\sin x}{1+\cos x}}\end{aligned}}}</annotation></semantics></math></span></dd></dl>
+<!--EndFragment-->`
+
+	d1, err := LoadPasted("sin(2x)=2sinxcosx", wikiAnnotationHTML, "")
+	if err != nil {
+		t.Fatalf("LoadPasted Wikipedia HTML failed: %v", err)
+	}
+	var mathBlocks []Block
+	for _, b := range d1.Blocks {
+		if b.Kind == BlockMath {
+			mathBlocks = append(mathBlocks, b)
+		}
+	}
+	if len(mathBlocks) != 2 {
+		t.Fatalf("expected 2 BlockMath blocks for Wikipedia formulas, got %d: %+v", len(mathBlocks), d1.Blocks)
+	}
+	eq1 := mathBlocks[0].Text
+	if strings.Contains(eq1, "displaystyle") || strings.Contains(eq1, "&") || strings.Count(eq1, "sin(2x)") != 1 {
+		t.Fatalf("unexpected artifacts or duplication in eq1: %q", eq1)
+	}
+	lines1 := strings.Split(eq1, "\n")
+	if len(lines1) != 3 {
+		t.Fatalf("expected 3 aligned lines in double-angle formula, got %d: %q", len(lines1), eq1)
+	}
+	if !strings.Contains(lines1[0], "sin(2x) = 2 sin x cos x") {
+		t.Fatalf("unexpected line 1: %q", lines1[0])
+	}
+	if !strings.Contains(lines1[2], "(2 tan x) / (1 − tan2 x)") {
+		t.Fatalf("unexpected line 3: %q", lines1[2])
+	}
+	eq2 := mathBlocks[1].Text
+	if !strings.Contains(eq2, "sin(x / 2) = ±√((1 − cos x) / 2)") || strings.Count(eq2, "\n") != 2 {
+		t.Fatalf("unexpected half-angle formula rendering: %q", eq2)
+	}
+
+	// Case 2: Pure native MathML WITHOUT <annotation> and WITHOUT alttext (Chrome selection serializer case)
+	pureMathML := `<p>二倍角公式：</p><math xmlns="http://www.w3.org/1998/Math/MathML"><mtable><mtr><mtd><mi>sin</mi><mo>(</mo><mn>2</mn><mi>x</mi><mo>)</mo></mtd><mtd><mo>=</mo><mn>2</mn><mi>sin</mi><mo>&#x2061;</mo><mi>x</mi><mi>cos</mi><mo>&#x2061;</mo><mi>x</mi></mtd></mtr><mtr><mtd><mi>cos</mi><mo>(</mo><mn>2</mn><mi>x</mi><mo>)</mo></mtd><mtd><mo>=</mo><msup><mi>cos</mi><mn>2</mn></msup><mi>x</mi><mo>-</mo><msup><mi>sin</mi><mn>2</mn></msup><mi>x</mi></mtd></mtr><mtr><mtd><mi>tan</mi><mo>(</mo><mn>2</mn><mi>x</mi><mo>)</mo></mtd><mtd><mo>=</mo><mfrac><mrow><mn>2</mn><mi>tan</mi><mo>&#x2061;</mo><mi>x</mi></mrow><mrow><mn>1</mn><mo>-</mo><msup><mi>tan</mi><mn>2</mn></msup><mi>x</mi></mrow></mfrac></mtd></mtr></mtable></math>`
+	d2, err := LoadPasted("sin(2x)=2sinxcosx", pureMathML, "")
+	if err != nil {
+		t.Fatalf("LoadPasted pure MathML failed: %v", err)
+	}
+	var m2 *Block
+	for i := range d2.Blocks {
+		if d2.Blocks[i].Kind == BlockMath {
+			m2 = &d2.Blocks[i]
+			break
+		}
+	}
+	if m2 == nil {
+		t.Fatalf("expected BlockMath for pure MathML, got %+v", d2.Blocks)
+	}
+	lines2 := strings.Split(m2.Text, "\n")
+	if len(lines2) != 3 {
+		t.Fatalf("expected 3 rows from MathML mtable, got %d: %q", len(lines2), m2.Text)
+	}
+	if !strings.Contains(lines2[0], "sin(2x) = 2 sin x cos x") {
+		t.Fatalf("unexpected MathML row 1: %q", lines2[0])
+	}
+	if !strings.Contains(lines2[2], "(2 tan x) / (1 − tan2 x)") {
+		t.Fatalf("unexpected MathML row 3: %q", lines2[2])
+	}
+	hasMathMLSup := false
+	for _, in := range m2.Inlines {
+		if in.Math && in.Super && in.Text == "2" {
+			hasMathMLSup = true
+			break
+		}
+	}
+	if !hasMathMLSup {
+		t.Fatalf("expected Super flag on MathML msup exponent, inlines=%+v", m2.Inlines)
+	}
+
+	// Case 3: KaTeX container should render once (no .katex-html duplicate)
+	katexHTML := `<p>能量公式 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>E</mi></mrow><annotation encoding="application/x-tex">E = mc^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">E=mc2</span></span> 如上。</p>`
+	d3 := ParseHTMLFragment(katexHTML, "")
+	if len(d3.Blocks) != 1 || strings.Count(d3.Blocks[0].Text, "E = mc2") != 1 {
+		t.Fatalf("KaTeX formula duplicated or failed: %+v", d3.Blocks)
+	}
+}

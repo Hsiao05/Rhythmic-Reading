@@ -12,11 +12,14 @@ var (
 	mdLikeHeading  = regexp.MustCompile(`(?m)^#{1,6}\s+\S`)
 	mdLikeFence    = regexp.MustCompile("(?m)^```")
 	mdLikeList     = regexp.MustCompile(`(?m)^(?:[-*+]\s+\S|\d+\.\s+\S)`)
+	mdLikeQuote    = regexp.MustCompile(`(?m)^>\s+\S`)
 	mdLikeTable    = regexp.MustCompile(`(?m)^\|.+\|\s*\n\|[\s:|-]+\|`)
 	mdLikeEmphasis = regexp.MustCompile(`\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?://`)
+	mdLikeInlineCd = regexp.MustCompile("`[^`\n]+`")
+	mdLikeMath     = regexp.MustCompile(`\$\$[^$\n]+\$\$|\\\[[^\]]+\\\]|\\\([^\)]+\\\)`)
 )
 
-// LooksLikeMarkdown detects whether pasted or plain text contains Markdown syntax.
+// LooksLikeMarkdown detects whether pasted or plain text contains Markdown or LaTeX syntax.
 func LooksLikeMarkdown(s string) bool {
 	score := 0
 	if mdLikeHeading.MatchString(s) {
@@ -28,13 +31,40 @@ func LooksLikeMarkdown(s string) bool {
 	if mdLikeTable.MatchString(s) {
 		score += 2
 	}
+	if mdLikeMath.MatchString(s) || hasValidSingleDollarMath(s) {
+		score += 2
+	}
+	if mdLikeEmphasis.MatchString(s) {
+		score += 2
+	}
+	if mdLikeQuote.MatchString(s) {
+		score++
+	}
 	if mdLikeList.MatchString(s) {
 		score++
 	}
-	if mdLikeEmphasis.MatchString(s) {
+	if mdLikeInlineCd.MatchString(s) {
 		score++
 	}
 	return score >= 2
+}
+
+func hasValidSingleDollarMath(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '$' && (i+1 >= len(s) || s[i+1] != '$') {
+			if end := findClosingDollar(s, i+1); end > i+1 {
+				if LooksLikeLatexMath(s[i+1 : end]) {
+					return true
+				}
+				i = end
+			}
+		}
+	}
+	return false
 }
 
 // ParsePlainText parses plain text into paragraphs and heuristically detects chapter/section headings.

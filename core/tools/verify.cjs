@@ -37,7 +37,8 @@ for (const E of [core, context.RhythmicReadingCore]) {
       if (columns >= 28) {
         assert(
           all[0].keeps.some(
-            (r) => r.kind === 'term' && all[0].text.slice(r.start, r.end) === 'Rhythmic Reading Core',
+            (r) =>
+              r.kind === 'term' && all[0].text.slice(r.start, r.end) === 'Rhythmic Reading Core',
           ),
         )
         for (const target of ['2026-07-03', '08:30 AM', '3.5 km/h'])
@@ -80,4 +81,52 @@ if (core.hasSegmenter) {
     '研究/生命/起源',
   )
 }
+for (const E of [core, context.RhythmicReadingCore]) {
+  const text = '  \r\n报告显示，损失下降。\n\n阅读理解比阅读速度更重要。\r\n不要删除。\n最后一段。'
+  const opt = { density: 2, columns: 44 }
+  const d = E.prepare(text)
+  const p = d.view(0, 3, opt)
+  assert.deepEqual(p, d.compose(opt).slice(0, 3))
+  assert(Object.isFrozen(p) && Object.isFrozen(p[0].runs[0]) && Object.isFrozen(p[1].keeps))
+  assert.equal(d.view(0, 3, opt), p)
+  assert.equal(d.view(1, 4, opt)[0], p[1])
+  assert.notEqual(d.view(1, 4, { ...opt, rapid: false })[0], p[1])
+  assert.throws(() => d.view(-1, 2))
+  assert.throws(() => d.view(2, 5))
+  assert.throws(() => E.pages(text, {}, 0))
+  const major = (para) =>
+    para.runs
+      .filter((r) => r.strength === 1)
+      .map((r) => para.text.slice(r.start, r.end))
+      .join('')
+  assert(!/报告|显示|报|显/.test(major(p[0])))
+  assert(major(p[1]).includes('理速'), major(p[1]))
+  assert(major(p[2]).includes('不要'))
+  assert(!major(E.prepare('无论如何都要继续。').compose()[0]).includes('无'))
+  const a = text.indexOf('阅读理解'),
+    z = text.indexOf('删除') + 2
+  const pages = [...E.pages(text, { protectedRanges: [{ start: a, end: z }] }, 2)]
+  assert.equal(pages.length, 2)
+  const rows = pages.flatMap((page) => [...page.compose()])
+  assert(rows[1].runs.every((r) => !r.strength) && rows[2].runs.every((r) => !r.strength))
+  for (const row of rows)
+    assert.equal(row.text, text.slice(row.offset, row.offset + row.text.length))
+  assert.equal([...E.pages(' \t\n')].length, 0)
+  for (const s of [
+    '并不是这样。',
+    '不得不重新申请。',
+    '运行时不允许中断。',
+    '不要覆盖原文件。',
+    '只有一次机会。',
+    '不是成本，而是时间。',
+    '至少等待三分钟。',
+    '必须提交订单。',
+  ]) {
+    const doc = E.prepare(s)
+    for (let density = 0; density < 5; density++) {
+      assert(/[不只至必]/.test(major(doc.compose({ density })[0])), s + density)
+    }
+  }
+}
+
 console.log('PASS', core.name, core.version, process.version)

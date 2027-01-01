@@ -3,6 +3,9 @@
 const DEFAULT_SETTINGS = {
   density: 2,         // 0..4 (display 1/5..5/5, default 3/5)
   contrast: 1,        // 0..3 (display 1/4..4/4, default 2/4)
+  emphasisMode: 'weight', // 'weight' (default) | 'highlight'
+  highlightColor: 'ink',  // 'ink' | 'slate' | 'sage' | 'sand' | 'mauve'
+  highlightEnglish: false, // apply highlight blocks to English too (default false)
   weightBody: 300,    // 100..900
   weightMinor: 500,   // 100..900
   weightLead: 700,    // 100..900

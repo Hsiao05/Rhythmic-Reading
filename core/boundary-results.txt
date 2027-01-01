@@ -2,39 +2,39 @@
   file: 'engine.js',
   native: true,
   count: 500,
-  f1: 0.9613906909365749,
+  f1: 0.96639556144001,
   all: 5434,
-  matches: 5175,
+  matches: 5191,
   long: 384,
-  longKept: 285
+  longKept: 288
 }
 {
   file: 'engine.js',
   native: true,
   count: 1000,
-  f1: 0.9531996179560649,
+  f1: 0.9561521989787515,
   all: 10061,
-  matches: 9543,
+  matches: 9575,
   long: 1377,
-  longKept: 1043
+  longKept: 1060
 }
 {
   file: 'engine.js',
   native: false,
   count: 500,
-  f1: 0.94037046434915,
+  f1: 0.9605898804983474,
   all: 5434,
-  matches: 5062,
+  matches: 5202,
   long: 384,
-  longKept: 285
+  longKept: 293
 }
 {
   file: 'engine.js',
   native: false,
   count: 1000,
-  f1: 0.9393899204244032,
+  f1: 0.9544038703691431,
   all: 10061,
-  matches: 9354,
+  matches: 9579,
   long: 1377,
-  longKept: 1052
+  longKept: 1078
 }

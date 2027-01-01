@@ -46,8 +46,9 @@ var (
 type Callbacks struct {
 	OnTitleChange   func(title string)
 	OnOpenDialog    func()
-	OnImportFont    func(mode string) // "sans" or "serif"
-	OnPasteSubmit   func(text string)
+	OnImportFont     func(mode string) // "sans" or "serif"
+	OnPasteSubmit    func(text string)
+	OnClipboardPaste func()
 	OnOpenLink      func(url string)
 	OnOpenDefault   func(sourcePath string)
 	OnPromoteToMain func(d *doc.Document)
@@ -826,12 +827,16 @@ func (a *App) handleShortcuts(c *ui.Context) {
 		go a.CB.OnOpenDialog()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyV) && !a.LookupMode {
-		clip := strings.TrimSpace(c.ReadClipboard())
-		if clip != "" {
-			if a.CB.OnPasteSubmit != nil {
-				go a.CB.OnPasteSubmit(clip)
-			} else if d, err := doc.LoadPasted(clip, "", ""); err == nil {
-				a.SetDocument(d)
+		if a.CB.OnClipboardPaste != nil {
+			go a.CB.OnClipboardPaste()
+		} else {
+			clip := strings.TrimSpace(c.ReadClipboard())
+			if clip != "" {
+				if a.CB.OnPasteSubmit != nil {
+					go a.CB.OnPasteSubmit(clip)
+				} else if d, err := doc.LoadPastedWithOptions(clip, "", "", doc.PasteOptions{Markdown: a.Prefs.PasteMarkdown}); err == nil {
+					a.SetDocument(d)
+				}
 			}
 		}
 	}
@@ -898,6 +903,24 @@ func (a *App) resetContrast(c *ui.Context) {
 	a.Prefs.Contrast = prefs.DefaultContrast
 	a.savePrefs()
 	a.showContrastHint(c, "默认 "+ContrastShort[a.Prefs.Contrast])
+}
+
+func (a *App) setEmphasisMode(mode string) {
+	if mode != prefs.EmphasisHighlight {
+		mode = prefs.EmphasisWeight
+	}
+	changed := a.Prefs.EmphasisMode != mode || !a.Prefs.Rapid
+	a.Prefs.EmphasisMode = mode
+	if !a.Prefs.Rapid {
+		a.Prefs.Rapid = true
+		a.compKey = ""
+	}
+	a.Prefs.Clamp()
+	if changed {
+		a.alignedKey = ""
+		a.tableSpansKey = ""
+		a.savePrefs()
+	}
 }
 
 func macShadows(dark bool) (inset, key, ambient ui.Color) {
@@ -1170,7 +1193,46 @@ func (a *App) renderControlRail(c *ui.Context, pal Palette, railW, railAlpha, fu
 						a.contrastCapsuleBounds = b
 					}
 
-					// Circle 4: Minimalist vector gear icon
+					// Capsule 4: Emphasis mode switch — 字重 (default) / 色块 (between 对比 and 设置)
+					// Exact native macOS geometry matching A+/A−: 30×30 circular buttons inside 40px capsule
+					// with uniform 4px equidistant inset (R15 + 4px = R19 inner capsule radius) & soft active fill.
+					isHL := a.Prefs.EmphasisMode == prefs.EmphasisHighlight
+					modeCap := macCapsule(ui.Column(c)).PaddingY(4).Gap(4)
+					modeCap.Children(func() {
+						modeSeg := func(id, short, label, tip string, active bool) {
+							btn := ui.ButtonBase(c).
+								Size(30, 30).
+								Radius(999).
+								Center().
+								Cursor(ui.CursorPointer).
+								Label(label).
+								Tooltip(tip)
+							if active {
+								btn.Background(pal.PillActive)
+							} else if btn.Hovered() {
+								btn.Background(pal.PillHover)
+							}
+							btn.Children(func() {
+								col := pal.PillMuted
+								w := 400
+								if active && a.Prefs.Rapid {
+									col = pal.Heading
+									w = 600
+								} else if active || btn.Hovered() {
+									col = pal.PillText
+									w = 500
+								}
+								ui.Text(c, short).FontSize(11).FontWeight(w).TextColor(col)
+							})
+							if btn.Clicked() {
+								a.setEmphasisMode(id)
+							}
+						}
+						modeSeg(prefs.EmphasisWeight, "字重", "字重模式", "字重模式（默认）", !isHL)
+						modeSeg(prefs.EmphasisHighlight, "色块", "色块模式", "色块模式（柔和浅色块）", isHL)
+					})
+
+					// Circle 5: Minimalist vector gear icon
 					settingsBtn := ui.ButtonBase(c).Size(40, 40).Radius(999).Center().
 						Background(pal.PillBg).
 						Border(1, pal.PillBorder).
@@ -1810,7 +1872,7 @@ func (a *App) submitTopInput() {
 	a.topBarClickedOpen = false
 	if a.CB.OnPasteSubmit != nil {
 		go a.CB.OnPasteSubmit(txt)
-	} else if d, err := doc.LoadPasted(txt, "", ""); err == nil {
+	} else if d, err := doc.LoadPastedWithOptions(txt, "", "", doc.PasteOptions{Markdown: a.Prefs.PasteMarkdown}); err == nil {
 		a.SetDocument(d)
 	}
 }
@@ -1874,8 +1936,9 @@ func (a *App) alignedPiecesForBlock(idx int, blk doc.Block, pal Palette, fontSiz
 	// IMPORTANT: Do NOT include per-block width in the global cache key!
 	// Paragraphs, quotes, and list items have slightly different widths and must coexist
 	// in alignedCache without evicting each other every frame!
-	cacheKey := fmt.Sprintf("%s|%.1f|%.3f|%s|%v|%d|%d|%d|%d",
-		a.compKey, fontSize, track, fontStack, pal.Dark, a.Prefs.Contrast, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
+	cacheKey := fmt.Sprintf("%s|%s|%s|%v|%.1f|%.3f|%s|%v|%d|%d|%d|%d",
+		a.compKey, a.Prefs.EmphasisMode, a.Prefs.HighlightColor, a.Prefs.HighlightEnglish,
+		fontSize, track, fontStack, pal.Dark, a.Prefs.Contrast, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
 	if a.alignedKey != cacheKey || a.alignedCache == nil {
 		a.alignedKey = cacheKey
 		a.alignedCache = make(map[int]alignedCacheEntry)
@@ -2005,6 +2068,10 @@ func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, la
 		if len(spans) == 0 {
 			spans = []ui.Span{{Text: blk.Text, Font: "Cambria Math, Noto Serif SC, Georgia, serif", Color: pal.Heading}}
 		}
+		mathAlign := ui.Center
+		if strings.Contains(blk.Text, "\n") {
+			mathAlign = ui.Start
+		}
 		ui.Box(c).
 			FillWidth().
 			Padding(12, 16).
@@ -2012,7 +2079,7 @@ func (a *App) renderBlock(c *ui.Context, idx int, blk doc.Block, pal Palette, la
 			Background(pal.CodeBg).
 			Center().
 			Children(func() {
-				ui.RichText(c, spans...).FontSize(mathSize).LineHeight(1.5).TextAlign(ui.Center)
+				ui.RichText(c, spans...).FontSize(mathSize).LineHeight(1.6).TextAlign(mathAlign)
 			})
 
 	case doc.BlockCode:
@@ -2277,9 +2344,9 @@ func computeTableColWidths(blk doc.Block, colCount int, cellSize, availW float32
 var tableNumRe = regexp.MustCompile(`[¥$€£+-]?\d+(?:[.,:/\-–—]\d+)*%?`)
 
 func (a *App) tableCellSpans(blockIdx, ri, ci int, text string, colW, cellSize float32, pal Palette) []ui.Span {
-	key := fmt.Sprintf("%v|%v|%d|%d|%v|%d|%d|%d",
-		a.Prefs.Rapid, a.Prefs.TableRapid, a.Prefs.Density, a.Prefs.Contrast,
-		pal.Dark, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
+	key := fmt.Sprintf("%v|%v|%s|%s|%v|%d|%d|%v|%d|%d|%d",
+		a.Prefs.Rapid, a.Prefs.TableRapid, a.Prefs.EmphasisMode, a.Prefs.HighlightColor, a.Prefs.HighlightEnglish,
+		a.Prefs.Density, a.Prefs.Contrast, pal.Dark, pal.BodyWeight, pal.MinorWeight, pal.LeadWeight)
 	if a.tableSpansKey != key || a.tableSpansCache == nil {
 		a.tableSpansKey = key
 		a.tableSpansCache = make(map[tableCellKey][]ui.Span)
@@ -2794,6 +2861,51 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette, scrollMaxH float
 				}
 			})
 
+			// Highlight color scheme picker (low-saturation editorial washes, default 墨色)
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "色块色系").FontSize(12).FontWeight(500).TextColor(pal.Breadcrumb)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					for _, sw := range []struct{ id, label string }{
+						{prefs.HighlightColorInk, "墨色"},
+						{prefs.HighlightColorBlue, "雾蓝"},
+						{prefs.HighlightColorSage, "青灰"},
+						{prefs.HighlightColorSand, "暖沙"},
+						{prefs.HighlightColorMuv, "烟紫"},
+					} {
+						selected := a.Prefs.HighlightColor == sw.id
+						dotCol := HighlightSwatchColor(sw.id, pal.Dark)
+						btn := ui.ButtonBase(c).Size(22, 22).Radius(999).Center().Cursor(ui.CursorPointer).
+							Label(sw.label).Tooltip(sw.label)
+						if selected {
+							btn.Border(1.5, pal.Heading).Background(pal.PillHover)
+						} else if btn.Hovered() {
+							btn.Border(1, pal.PillBorder).Background(pal.PillHover)
+						}
+						btn.Children(func() {
+							ui.Box(c).Size(12, 12).Radius(999).Background(dotCol)
+						})
+						if btn.Clicked() {
+							a.Prefs.HighlightColor = sw.id
+							a.alignedKey = ""
+							a.tableSpansKey = ""
+							a.savePrefs()
+						}
+					}
+				})
+			})
+
+			// Apply highlight blocks to English toggle (default off -> English keeps Bionic bolding)
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "色块模式用于英文").FontSize(12.5).FontWeight(500).TextColor(pal.Heading)
+				hlEn := a.Prefs.HighlightEnglish
+				if ui.Switch(c, &hlEn).Label("色块模式用于英文").Changed() {
+					a.Prefs.HighlightEnglish = hlEn
+					a.alignedKey = ""
+					a.tableSpansKey = ""
+					a.savePrefs()
+				}
+			})
+
 			// Theme selector
 			a.popOptionRow(c, "主题", pal, []struct{ id, label string }{
 				{"auto", "自动"}, {"light", "白"}, {"sepia", "暖"}, {"dark", "深"},
@@ -3052,6 +3164,16 @@ func (a *App) renderSettingsPopover(c *ui.Context, pal Palette, scrollMaxH float
 			})
 
 			ui.Box(c).FillWidth().Height(1).Background(pal.RuleColor)
+
+			// Paste text as Markdown toggle (default on)
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "粘贴按 Markdown 渲染").FontSize(12.5).FontWeight(500).TextColor(pal.Heading)
+				pasteMD := a.Prefs.PasteMarkdown
+				if ui.Switch(c, &pasteMD).Label("粘贴按 Markdown 渲染").Changed() {
+					a.Prefs.PasteMarkdown = pasteMD
+					a.savePrefs()
+				}
+			})
 
 			// Global shortcut recorder
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {

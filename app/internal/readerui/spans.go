@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -11,6 +12,7 @@ import (
 
 	"rhythmic-reading/internal/doc"
 	"rhythmic-reading/internal/engine"
+	"rhythmic-reading/internal/prefs"
 )
 
 // citationRe matches Wikipedia/encyclopedia/academic inline citation markers like
@@ -176,6 +178,12 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 		pieces = append(pieces, StyledPiece{Link: link, Spans: []ui.Span{sp}})
 	}
 
+	highlightMode := rapid && pal.EmphasisMode == prefs.EmphasisHighlight
+	cjkWashScale := float32(1.0)
+	if highlightMode && !pal.HighlightEnglish {
+		cjkWashScale = paragraphCJKWashScale(comp.Text)
+	}
+
 	ri := 0
 	for _, iv := range inl {
 		if iv.style.Math {
@@ -238,25 +246,24 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 			for subPos < segEnd {
 				subEnd := nextBoundary(subPos, segEnd)
 				isCit := inCitation(subPos)
-				var txt string
 				if isCit {
-					txt = comp.Text[subPos:subEnd]
-				} else {
-					txt = decorateKeep(subPos, subEnd)
-				}
-				if txt != "" {
-					var sp ui.Span
-					if isCit {
-						sp = ui.Span{
+					if txt := comp.Text[subPos:subEnd]; txt != "" {
+						appendSpan(iv.style.Link, ui.Span{
 							Text:            txt,
 							Size:            fontSize * 0.78,
 							Weight:          400,
 							Color:           pal.CitationColor,
 							BaselineShift:   fontSize * 0.16,
 							NoLetterSpacing: true,
-						}
-					} else {
-						sp = ui.Span{
+						})
+					}
+					subPos = subEnd
+					continue
+				}
+
+				if !highlightMode {
+					if txt := decorateKeep(subPos, subEnd); txt != "" {
+						sp := ui.Span{
 							Text:          txt,
 							Italic:        iv.style.Italic,
 							Strikethrough: iv.style.Strike,
@@ -268,6 +275,40 @@ func BuildRhythmicPieces(blk doc.Block, comp engine.ComposedParagraph, pal Palet
 							sp.DecorationThickness = 1
 							sp.UnderlineOffset = 3
 						}
+						appendSpan(iv.style.Link, sp)
+					}
+					subPos = subEnd
+					continue
+				}
+
+				// Highlight mode:
+				//   - Non-English (CJK): uniform weight + uniform ink + two-tier same-hue subtle wash
+				//     (attenuated smoothly in mixed CJK+English paragraphs when English uses Bionic)
+				//   - English / Latin: Bionic bolding by default, or subtle highlight wash when
+				//     HighlightEnglish is enabled in settings.
+				for _, seg := range splitScriptRanges(comp.Text, subPos, subEnd, strength >= 0.4) {
+					txt := decorateKeep(seg.start, seg.end)
+					if txt == "" {
+						continue
+					}
+					sp := ui.Span{
+						Text:          txt,
+						Italic:        iv.style.Italic,
+						Strikethrough: iv.style.Strike,
+					}
+					if seg.isSpace {
+						sp.Color = pal.HighlightInk
+						sp.Weight = pal.HighlightWeight
+					} else if seg.isLatin && !pal.HighlightEnglish {
+						applyStrength(&sp, strength, pal, rapid)
+					} else {
+						applyHighlightCJK(&sp, strength, pal, cjkWashScale)
+					}
+					if iv.style.Link != "" {
+						sp.Underline = true
+						sp.DecorationColor = pal.LinkUnderline
+						sp.DecorationThickness = 1
+						sp.UnderlineOffset = 3
 					}
 					appendSpan(iv.style.Link, sp)
 				}
@@ -476,11 +517,15 @@ func applyPerLineTracking(pieces []StyledPiece, lines []ui.TextLine, lineTrack [
 		override   bool
 	}
 	var intervals []intervalTrack
+	var wholeLineIntervals []intervalTrack
 	for i, ln := range lines {
 		if !lineHasAdj[i] {
-			intervals = append(intervals, intervalTrack{start: ln.Start, end: ln.End, override: false})
+			iv := intervalTrack{start: ln.Start, end: ln.End, override: false}
+			intervals = append(intervals, iv)
+			wholeLineIntervals = append(wholeLineIntervals, iv)
 			continue
 		}
+		wholeLineIntervals = append(wholeLineIntervals, intervalTrack{start: ln.Start, end: ln.End, track: lineTrack[i], override: true})
 		lastU16 := lineLastVis[i]
 		if lastU16 > ln.Start && lastU16 < ln.End {
 			intervals = append(intervals,
@@ -495,6 +540,7 @@ func applyPerLineTracking(pieces []StyledPiece, lines []ui.TextLine, lineTrack [
 	out := make([]StyledPiece, 0, len(pieces))
 	u16Cursor := 0
 	ivIdx := 0
+	wholeIdx := 0
 
 	for _, pc := range pieces {
 		var newSpans []ui.Span
@@ -510,16 +556,24 @@ func applyPerLineTracking(pieces []StyledPiece, lines []ui.TextLine, lineTrack [
 				continue
 			}
 
-			for ivIdx < len(intervals) && intervals[ivIdx].end <= spStart {
-				ivIdx++
+			// Highlighted spans keep one unbroken background box per line (never split just to drop ~0.3px tracking on the last rune).
+			useIntervals := intervals
+			idxPtr := &ivIdx
+			if sp.Background.A > 0 {
+				useIntervals = wholeLineIntervals
+				idxPtr = &wholeIdx
+			}
+
+			for *idxPtr < len(useIntervals) && useIntervals[*idxPtr].end <= spStart {
+				*idxPtr++
 			}
 			pos := spStart
-			j := ivIdx
+			j := *idxPtr
 			for pos < spEnd {
-				for j < len(intervals) && intervals[j].end <= pos {
+				for j < len(useIntervals) && useIntervals[j].end <= pos {
 					j++
 				}
-				if j >= len(intervals) || intervals[j].start >= spEnd {
+				if j >= len(useIntervals) || useIntervals[j].start >= spEnd {
 					sub := sliceByUTF16(sp.Text, pos-spStart, spEnd-spStart)
 					if sub != "" {
 						cp := sp
@@ -528,7 +582,7 @@ func applyPerLineTracking(pieces []StyledPiece, lines []ui.TextLine, lineTrack [
 					}
 					break
 				}
-				iv := intervals[j]
+				iv := useIntervals[j]
 				if iv.start > pos {
 					cut := min(iv.start, spEnd)
 					sub := sliceByUTF16(sp.Text, pos-spStart, cut-spStart)
@@ -628,4 +682,135 @@ func applyStrength(sp *ui.Span, strength float64, pal Palette, rapid bool) {
 		sp.Color = pal.Body
 		sp.Weight = pal.BodyWeight
 	}
+}
+
+func isNonLatinScriptRune(r rune) bool {
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+		return true
+	}
+	return (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
+}
+
+// paragraphCJKWashScale smoothly attenuates CJK highlight wash opacity when a paragraph
+// mixes Chinese with English so Chinese color blocks never visually overpower Bionic English.
+func paragraphCJKWashScale(text string) float32 {
+	cjk, latin := 0, 0
+	for _, r := range text {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			cjk++
+		} else if unicode.Is(unicode.Latin, r) {
+			latin++
+		}
+	}
+	if cjk == 0 || latin < 4 {
+		return 1.0
+	}
+	ratio := float64(latin) / float64(cjk+latin)
+	if ratio <= 0.05 {
+		return 1.0
+	}
+	t := (ratio - 0.05) / 0.40
+	if t > 1.0 {
+		t = 1.0
+	}
+	return float32(1.0 - 0.42*t) // 1.00 (pure CJK) -> 0.58 (balanced/English-rich mixed)
+}
+
+func scaleWashAlpha(c ui.Color, scale float32) ui.Color {
+	if c.A == 0 || scale >= 0.999 {
+		return c
+	}
+	a := int(math.Round(float64(c.A) * float64(scale)))
+	if a < 1 {
+		a = 1
+	}
+	if a > 255 {
+		a = 255
+	}
+	c.A = uint8(a)
+	return c
+}
+
+func applyHighlightCJK(sp *ui.Span, strength float64, pal Palette, washScale float32) {
+	// Zero weight change and zero opacity reduction: crisp uniform reading ink.
+	sp.Color = pal.HighlightInk
+	sp.Weight = pal.HighlightWeight
+	switch {
+	case strength >= 0.9:
+		sp.Background = scaleWashAlpha(pal.HighlightLead, washScale)
+		sp.Radius = 3.5
+		sp.PaddingY = 0.5
+	case strength >= 0.4:
+		sp.Background = scaleWashAlpha(pal.HighlightMinor, washScale)
+		sp.Radius = 3.5
+		sp.PaddingY = 0.5
+	}
+}
+
+type scriptRange struct {
+	start, end int
+	isLatin    bool
+	isSpace    bool
+}
+
+// splitScriptRanges splits text[start:end] into contiguous Latin vs non-Latin (CJK) runs
+// so Highlight Mode applies subtle washes to Chinese and Bionic bolding to English.
+func splitScriptRanges(text string, start, end int, isolateSpaces bool) []scriptRange {
+	if end <= start {
+		return nil
+	}
+	type tok struct {
+		s, e int
+		kind int8 // 0=neutral, 1=latin, 2=cjk, 3=space
+	}
+	var toks []tok
+	for rel, r := range text[start:end] {
+		s := start + rel
+		e := s + utf8.RuneLen(r)
+		var k int8
+		switch {
+		case isolateSpaces && (r == ' ' || r == '\t' || r == '\u00A0'):
+			k = 3
+		case unicode.Is(unicode.Latin, r):
+			k = 1
+		case isNonLatinScriptRune(r):
+			k = 2
+		default:
+			k = 0
+		}
+		toks = append(toks, tok{s: s, e: e, kind: k})
+	}
+	// Resolve neutral punctuation/digits by inheriting previous explicit script, or next explicit script.
+	var lastExplicit int8
+	for i := range toks {
+		if toks[i].kind == 1 || toks[i].kind == 2 {
+			lastExplicit = toks[i].kind
+		} else if toks[i].kind == 0 && lastExplicit != 0 {
+			toks[i].kind = lastExplicit
+		}
+	}
+	var nextExplicit int8
+	for i := len(toks) - 1; i >= 0; i-- {
+		if toks[i].kind == 1 || toks[i].kind == 2 {
+			nextExplicit = toks[i].kind
+		} else if toks[i].kind == 0 {
+			if nextExplicit != 0 {
+				toks[i].kind = nextExplicit
+			} else {
+				toks[i].kind = 2 // default non-Latin uniform ink
+			}
+		}
+	}
+
+	var out []scriptRange
+	for _, tk := range toks {
+		isLat := tk.kind == 1
+		isSp := tk.kind == 3
+		if len(out) > 0 && out[len(out)-1].isLatin == isLat && out[len(out)-1].isSpace == isSp && out[len(out)-1].end == tk.s {
+			out[len(out)-1].end = tk.e
+		} else {
+			out = append(out, scriptRange{start: tk.s, end: tk.e, isLatin: isLat, isSpace: isSp})
+		}
+	}
+	return out
 }

@@ -63,8 +63,19 @@ func LoadFile(path string) (*Document, error) {
 	return d, nil
 }
 
-// LoadPasted parses pasted text, HTML, or fetches an HTTP(S) article URL.
+// PasteOptions controls how pasted/captured text is parsed.
+type PasteOptions struct {
+	Markdown bool // render pasted plain text as Markdown + LaTeX (default true)
+}
+
+// LoadPasted parses pasted text, HTML, or fetches an HTTP(S) article URL
+// with Markdown rendering enabled by default.
 func LoadPasted(input string, htmlFallback string, title string) (*Document, error) {
+	return LoadPastedWithOptions(input, htmlFallback, title, PasteOptions{Markdown: true})
+}
+
+// LoadPastedWithOptions parses pasted text, HTML, or fetches an HTTP(S) article URL.
+func LoadPastedWithOptions(input string, htmlFallback string, title string, opts PasteOptions) (*Document, error) {
 	trimmed := strings.TrimSpace(input)
 	if trimmed == "" && strings.TrimSpace(htmlFallback) == "" {
 		return nil, fmt.Errorf("内容为空")
@@ -93,7 +104,7 @@ func LoadPasted(input string, htmlFallback string, title string) (*Document, err
 	}
 
 	// Markdown vs Plain Text
-	if LooksLikeMarkdown(trimmed) {
+	if opts.Markdown {
 		d := ParseMarkdown(trimmed, title)
 		if title == "" && d.Title == "Markdown 文档" {
 			d.Title = ""
@@ -112,7 +123,10 @@ func LoadPasted(input string, htmlFallback string, title string) (*Document, err
 
 func hasRichHTMLMarkup(h string) bool {
 	lower := strings.ToLower(h)
-	for _, tag := range []string{"<h1", "<h2", "<h3", "<table", "<ul", "<ol", "<blockquote", "<pre", "<strong", "<b", "<a "} {
+	for _, tag := range []string{
+		"<h1", "<h2", "<h3", "<table", "<ul", "<ol", "<blockquote", "<pre", "<strong", "<b", "<a ",
+		"<math", "mwe-math", "katex", "mjx-container", "data-latex", "data-tex", "data-math", "ztext-math", "math/tex",
+	} {
 		if strings.Contains(lower, tag) {
 			return true
 		}

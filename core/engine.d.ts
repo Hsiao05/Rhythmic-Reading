@@ -35,7 +35,13 @@ export interface Preparation {
   /** Absolute intervals in the source text. */
   protectedRanges?: readonly Interval[]
 }
+export interface Snapshot extends Readonly<Paragraph> {
+  readonly runs: readonly Readonly<Run>[]
+  readonly keeps: readonly Readonly<Keep>[]
+}
 export interface ReadingDocument {
+  /** Immutable [start, end) window. Only the latest window is retained. */
+  view(start?: number, end?: number, options?: Options): readonly Snapshot[]
   readonly paragraphCount: number
   compose(options?: Options): Composed[]
   composeParagraph(index: number, options?: Options): Composed
@@ -52,6 +58,8 @@ export interface Layout {
   paragraph: number
   latinCh: number
 }
+/** Lazily analyze non-empty paragraphs in independent pages. Absolute offsets are preserved. */
+export function pages(text: string, options?: Preparation, size?: number): IterableIterator<ReadingDocument>
 export function prepare(text: string, options?: Preparation): ReadingDocument
 export function boundaries(text: string, model?: boolean): [number, number][]
 export function layout(width: number, zoom?: number, measure?: Measure): Layout

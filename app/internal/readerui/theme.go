@@ -21,10 +21,17 @@ type Palette struct {
 	Body          ui.Color
 	Minor         ui.Color
 	Lead          ui.Color
-	BodyWeight    int
-	MinorWeight   int
-	LeadWeight    int
-	Accent        ui.Color
+	BodyWeight      int
+	MinorWeight     int
+	LeadWeight      int
+	EmphasisMode     string   // "weight" (default) or "highlight"
+	HighlightColor   string   // "ink", "slate", "sage", "sand", "mauve"
+	HighlightEnglish bool     // whether highlight mode also applies blocks to English (default false)
+	HighlightInk     ui.Color // uniform crisp ink in highlight mode (no opacity dimming)
+	HighlightWeight  int      // uniform normal weight in highlight mode (no bolding)
+	HighlightMinor   ui.Color // whisper-light same-hue wash for minor cues
+	HighlightLead    ui.Color // deeper same-hue wash for primary lead cues
+	Accent          ui.Color
 	AccentText    ui.Color
 	AccentSoft    ui.Color
 	QuoteBorder   ui.Color
@@ -123,6 +130,7 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 		case 3:
 			pal.Body, pal.Minor, pal.Lead = ui.Hex("#767680"), ui.Hex("#DADAE0"), ui.Hex("#FFFFFF")
 		}
+		pal.HighlightInk = ui.Hex("#D4D4DA")
 
 	case "sepia":
 		pal = Palette{
@@ -164,6 +172,7 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 		case 3:
 			pal.Body, pal.Minor, pal.Lead = ui.Hex("#847C6E"), ui.Hex("#2A251E"), ui.Hex("#000000")
 		}
+		pal.HighlightInk = ui.Hex("#2F2A23")
 
 	default: // "light" — strict monochrome Typora editorial paper
 		pal = Palette{
@@ -206,6 +215,7 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 		case 3:
 			pal.Body, pal.Minor, pal.Lead = ui.Hex("#82828B"), ui.Hex("#222226"), ui.Hex("#000000")
 		}
+		pal.HighlightInk = ui.Hex("#26262C")
 	}
 
 	// Faithfully honor user-configured monotonic tier weights across all contrast levels
@@ -213,6 +223,19 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 	pal.BodyWeight = wBody
 	pal.MinorWeight = max(wBody, wMinor)
 	pal.LeadWeight = max(pal.MinorWeight, wLead)
+	pal.HighlightWeight = max(400, wBody)
+	if p.EmphasisMode == prefs.EmphasisHighlight {
+		pal.EmphasisMode = prefs.EmphasisHighlight
+	} else {
+		pal.EmphasisMode = prefs.EmphasisWeight
+	}
+	hlColor := p.HighlightColor
+	if hlColor == "" {
+		hlColor = prefs.HighlightColorInk
+	}
+	pal.HighlightColor = hlColor
+	pal.HighlightEnglish = p.HighlightEnglish
+	pal.HighlightMinor, pal.HighlightLead = resolveHighlightWash(mode, hlColor, contrast)
 
 	if !p.Rapid {
 		pal.Body = pal.Minor
@@ -220,6 +243,124 @@ func ResolvePalette(p prefs.Preferences, systemDark bool) Palette {
 		pal.BodyWeight = max(400, wBody)
 		pal.MinorWeight = pal.BodyWeight
 		pal.LeadWeight = pal.BodyWeight
+		pal.HighlightMinor = ui.Transparent
+		pal.HighlightLead = ui.Transparent
 	}
 	return pal
+}
+
+// HighlightSwatchColor returns the muted preview dot color for the settings swatch picker.
+func HighlightSwatchColor(scheme string, dark bool) ui.Color {
+	switch scheme {
+	case prefs.HighlightColorBlue:
+		if dark {
+			return ui.Hex("#8EB0D2")
+		}
+		return ui.Hex("#7D99B5")
+	case prefs.HighlightColorSage:
+		if dark {
+			return ui.Hex("#90BBA2")
+		}
+		return ui.Hex("#7FA390")
+	case prefs.HighlightColorSand:
+		if dark {
+			return ui.Hex("#D1B17B")
+		}
+		return ui.Hex("#BDA072")
+	case prefs.HighlightColorMuv:
+		if dark {
+			return ui.Hex("#BC9CBA")
+		}
+		return ui.Hex("#A68AA3")
+	default:
+		if dark {
+			return ui.Hex("#A1A1AA")
+		}
+		return ui.Hex("#787880")
+	}
+}
+
+// resolveHighlightWash returns low-saturation, paper-harmonious two-tier washes
+// calibrated per theme (light / sepia / dark), color scheme, and 4-level contrast.
+func resolveHighlightWash(themeMode, scheme string, contrast int) (minor, lead ui.Color) {
+	if contrast < 0 {
+		contrast = 0
+	} else if contrast > 3 {
+		contrast = 3
+	}
+	var r, g, b uint8
+	var ma, la [4]float32
+
+	switch themeMode {
+	case "dark":
+		switch scheme {
+		case prefs.HighlightColorBlue:
+			r, g, b = 142, 178, 214
+			ma = [4]float32{0.060, 0.085, 0.112, 0.142}
+			la = [4]float32{0.120, 0.170, 0.222, 0.278}
+		case prefs.HighlightColorSage:
+			r, g, b = 144, 188, 162
+			ma = [4]float32{0.060, 0.085, 0.112, 0.142}
+			la = [4]float32{0.120, 0.170, 0.222, 0.278}
+		case prefs.HighlightColorSand:
+			r, g, b = 214, 180, 122
+			ma = [4]float32{0.056, 0.080, 0.106, 0.135}
+			la = [4]float32{0.112, 0.160, 0.210, 0.265}
+		case prefs.HighlightColorMuv:
+			r, g, b = 190, 156, 188
+			ma = [4]float32{0.060, 0.085, 0.112, 0.142}
+			la = [4]float32{0.120, 0.170, 0.222, 0.278}
+		default: // ink
+			r, g, b = 255, 255, 255
+			ma = [4]float32{0.048, 0.068, 0.092, 0.118}
+			la = [4]float32{0.096, 0.136, 0.182, 0.230}
+		}
+	case "sepia":
+		switch scheme {
+		case prefs.HighlightColorBlue:
+			r, g, b = 68, 96, 122
+			ma = [4]float32{0.054, 0.076, 0.102, 0.130}
+			la = [4]float32{0.108, 0.152, 0.198, 0.250}
+		case prefs.HighlightColorSage:
+			r, g, b = 74, 108, 82
+			ma = [4]float32{0.054, 0.076, 0.102, 0.130}
+			la = [4]float32{0.108, 0.152, 0.198, 0.250}
+		case prefs.HighlightColorSand:
+			r, g, b = 146, 104, 44
+			ma = [4]float32{0.062, 0.088, 0.116, 0.148}
+			la = [4]float32{0.124, 0.174, 0.226, 0.282}
+		case prefs.HighlightColorMuv:
+			r, g, b = 122, 86, 108
+			ma = [4]float32{0.056, 0.078, 0.104, 0.134}
+			la = [4]float32{0.112, 0.156, 0.204, 0.256}
+		default: // ink
+			r, g, b = 66, 52, 32
+			ma = [4]float32{0.048, 0.068, 0.092, 0.118}
+			la = [4]float32{0.098, 0.138, 0.180, 0.228}
+		}
+	default: // light
+		switch scheme {
+		case prefs.HighlightColorBlue:
+			r, g, b = 62, 96, 134
+			ma = [4]float32{0.050, 0.072, 0.096, 0.124}
+			la = [4]float32{0.102, 0.145, 0.192, 0.242}
+		case prefs.HighlightColorSage:
+			r, g, b = 66, 108, 88
+			ma = [4]float32{0.050, 0.072, 0.096, 0.124}
+			la = [4]float32{0.102, 0.145, 0.192, 0.242}
+		case prefs.HighlightColorSand:
+			r, g, b = 154, 114, 56
+			ma = [4]float32{0.060, 0.085, 0.114, 0.146}
+			la = [4]float32{0.118, 0.168, 0.220, 0.276}
+		case prefs.HighlightColorMuv:
+			r, g, b = 122, 88, 118
+			ma = [4]float32{0.052, 0.075, 0.100, 0.128}
+			la = [4]float32{0.105, 0.150, 0.196, 0.248}
+		default: // ink
+			r, g, b = 24, 24, 30
+			ma = [4]float32{0.042, 0.060, 0.082, 0.105}
+			la = [4]float32{0.088, 0.125, 0.165, 0.210}
+		}
+	}
+	return ui.RGBA(r, g, b, ma[contrast]), ui.RGBA(r, g, b, la[contrast])
 }

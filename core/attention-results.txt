@@ -1,0 +1,50 @@
+## old
+test 0 coverage% 18.40 main% 6.41 function% 6.40 root-major% 15.01 root-any% 36.26 negative-major% 81.63
+test 1 coverage% 24.87 main% 8.87 function% 6.21 root-major% 24.08 root-any% 53.82 negative-major% 83.67
+test 2 coverage% 34.89 main% 12.27 function% 5.25 root-major% 37.11 root-any% 79.04 negative-major% 89.80
+{"main":2325,"weak":122,"mainChars":2356,"all":6701,"chars":19206,"roots":353,"rootMain":131,"rootAny":279,"neg":49,"negHit":44}
+test 3 coverage% 40.47 main% 14.81 function% 5.47 root-major% 46.18 root-any% 88.95 negative-major% 93.88
+test 4 coverage% 44.17 main% 17.71 function% 5.05 root-major% 55.24 root-any% 89.52 negative-major% 95.92
+zh 0 coverage% 18.99 main% 6.72 function% 5.54 root-major% 21.23 root-any% 44.25 negative-major% 86.05
+zh 1 coverage% 26.09 main% 9.49 function% 4.93 root-major% 31.37 root-any% 60.27 negative-major% 86.82
+zh 2 coverage% 36.51 main% 13.10 function% 4.54 root-major% 42.33 root-any% 83.84 negative-major% 89.92
+{"main":4497,"weak":204,"mainChars":4648,"all":12952,"chars":35480,"roots":730,"rootMain":309,"rootAny":612,"neg":129,"negHit":116}
+zh 3 coverage% 41.70 main% 15.79 function% 4.56 root-major% 51.78 root-any% 92.05 negative-major% 92.25
+zh 4 coverage% 45.34 main% 19.05 function% 4.31 root-major% 61.78 root-any% 93.70 negative-major% 92.25
+日常词 word 8/8 any cue 8 miss
+普通英语 word 8/8 any cue 8 miss
+中文复合词 word 0/8 any cue 8 miss 快递柜 / 身份证 / 银行卡 / 洗衣机 / 充电宝 / 停车场 / 地铁站 / 图书馆
+英语复合形式 word 0/8 any cue 6 miss Wi-Fi / check-in / e-mail / part-time / well-known / follow-up / real-time / state-of-the-art
+中文逻辑词 word 8/8 any cue 8 miss
+英语逻辑词 word 8/8 any cue 8 miss
+中文多词表达 word 0/8 any cue 6 miss 换句话说 / 总的来说 / 一方面 / 与此同时 / 说实话 / 无论如何 / 尽管如此 / 事实上
+英语多词表达 word 0/8 any cue 8 miss as soon as / in fact / at least / because of / in order to / by the way / as well as / even though
+中文数量 unit 8/8 any cue 0 miss
+英语数量 unit 8/8 any cue 0 miss
+代码与地址 quiet 8/8 any cue 0 miss
+首字母缩写 quiet 8/8 any cue 0 miss
+## new
+test 0 coverage% 21.60 main% 8.95 function% 3.39 root-major% 51.84 root-any% 64.87 negative-major% 97.96
+test 1 coverage% 27.76 main% 11.58 function% 3.47 root-major% 57.79 root-any% 68.84 negative-major% 97.96
+test 2 coverage% 33.90 main% 11.65 function% 3.55 root-major% 60.06 root-any% 84.42 negative-major% 97.96
+{"main":2172,"weak":77,"mainChars":2238,"all":6510,"chars":19206,"roots":353,"rootMain":212,"rootAny":298,"neg":49,"negHit":48}
+test 3 coverage% 36.42 main% 11.66 function% 3.54 root-major% 61.19 root-any% 88.67 negative-major% 97.96
+test 4 coverage% 37.81 main% 11.66 function% 3.54 root-major% 61.19 root-any% 89.52 negative-major% 97.96
+zh 0 coverage% 21.84 main% 9.29 function% 3.01 root-major% 52.19 root-any% 64.79 negative-major% 94.57
+zh 1 coverage% 28.46 main% 12.06 function% 2.45 root-major% 59.04 root-any% 75.21 negative-major% 95.35
+zh 2 coverage% 34.69 main% 12.16 function% 2.60 root-major% 57.26 root-any% 88.90 negative-major% 95.35
+{"main":4038,"weak":105,"mainChars":4315,"all":12309,"chars":35480,"roots":730,"rootMain":418,"rootAny":649,"neg":129,"negHit":123}
+zh 3 coverage% 36.95 main% 12.20 function% 2.57 root-major% 58.63 root-any% 94.25 negative-major% 95.35
+zh 4 coverage% 38.13 main% 12.20 function% 2.57 root-major% 58.63 root-any% 95.62 negative-major% 95.35
+日常词 word 8/8 any cue 8 miss
+普通英语 word 8/8 any cue 8 miss
+中文复合词 word 8/8 any cue 8 miss
+英语复合形式 word 0/8 any cue 6 miss Wi-Fi / check-in / e-mail / part-time / well-known / follow-up / real-time / state-of-the-art
+中文逻辑词 word 8/8 any cue 8 miss
+英语逻辑词 word 8/8 any cue 8 miss
+中文多词表达 word 0/8 any cue 5 miss 换句话说 / 总的来说 / 一方面 / 与此同时 / 说实话 / 无论如何 / 尽管如此 / 事实上
+英语多词表达 word 0/8 any cue 8 miss as soon as / in fact / at least / because of / in order to / by the way / as well as / even though
+中文数量 unit 8/8 any cue 0 miss
+英语数量 unit 8/8 any cue 0 miss
+代码与地址 quiet 8/8 any cue 0 miss
+首字母缩写 quiet 8/8 any cue 0 miss
