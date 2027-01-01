@@ -127,6 +127,24 @@ for (const E of [core, context.RhythmicReadingCore]) {
       assert(/[不只至必]/.test(major(doc.compose({ density })[0])), s + density)
     }
   }
+  // ALL-CAPS prose must match mixed-case rhythm while short acronyms stay unemphasized.
+  const mitUpper =
+    'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY.'
+  const mitLower = mitUpper.toLowerCase()
+  const runSig = (p) =>
+    p.runs.filter((r) => r.strength > 0).map((r) => `${r.start}:${r.end}:${r.strength}`)
+  assert.deepEqual(
+    runSig(E.prepare(mitUpper).compose({ density: 2, columns: 38 })[0]),
+    runSig(E.prepare(mitLower).compose({ density: 2, columns: 38 })[0]),
+  )
+  const acronymPara = E.prepare('使用 HTTP 和 JSON 接口连接 API。').compose({ density: 4 })[0]
+  for (const acr of ['HTTP', 'JSON', 'API']) {
+    const idx = acronymPara.text.indexOf(acr)
+    assert(
+      acronymPara.runs.every((r) => r.strength === 0 || r.end <= idx || r.start >= idx + acr.length),
+      'acronym should stay plain: ' + acr,
+    )
+  }
 }
 
 console.log('PASS', core.name, core.version, process.version)

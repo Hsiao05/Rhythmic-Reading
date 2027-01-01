@@ -931,6 +931,68 @@ const RhythmicReadingCore = (() => {
   const weakIntro = make('报告 调查 数据 研究 研究人员 专家 结果 实验')
   const introVerb = make('显示 表明 指出 发现 认为 证明 说明')
   const softChange = make('约 接近')
+  const capsProseStop = make(
+    'the of and to in is or for as be by at on with not no but any all from that this these those are was were have has had will shall may can do does did if it an its our your their his her we you they into out up over under upon such each more most must only than then when where which while who whom',
+  )
+  const hasLatinVowel = /[AEIOUYaeiouy]/
+
+  // Distinguish ALL-CAPS English prose/headings (e.g. MIT license, TERMS OF SERVICE)
+  // from short technical acronyms (e.g. HTTP, JSON, NASA, API) inside mixed-case/CJK text.
+  function markAllCapsProse(tokens) {
+    const n = tokens.length
+    const flags = new Uint8Array(n)
+    let enCount = 0,
+      hasLowerEn = false,
+      hasZh = false
+    for (let i = 0; i < n; i++) {
+      const t = tokens[i]
+      if (t.zh) hasZh = true
+      if (t.en) {
+        enCount++
+        if (t.w !== t.w.toUpperCase()) hasLowerEn = true
+      }
+    }
+    const isAllCaps = (t) =>
+      t.en && t.kind !== 'block' && t.w === t.w.toUpperCase() && t.w !== t.w.toLowerCase()
+    let i = 0
+    while (i < n) {
+      if (!isAllCaps(tokens[i])) {
+        i++
+        continue
+      }
+      const idxs = []
+      let hasStop = false,
+        hasLongVowel = false,
+        vowelWords4 = 0
+      while (i < n) {
+        const t = tokens[i]
+        if (isAllCaps(t)) {
+          idxs.push(i)
+          if (capsProseStop.has(t.key)) hasStop = true
+          if (t.w.length >= 5 && hasLatinVowel.test(t.w)) hasLongVowel = true
+          if (t.w.length >= 4 && hasLatinVowel.test(t.w)) vowelWords4++
+          i++
+        } else if (t.kind === 'number') {
+          i++
+        } else {
+          break
+        }
+      }
+      const runLen = idxs.length
+      const isProse =
+        (runLen >= 3 && (hasStop || hasLongVowel)) ||
+        (runLen === 2 &&
+          ((!hasLowerEn && (hasLongVowel || hasStop)) || (hasLongVowel && vowelWords4 === 2))) ||
+        (runLen === 1 &&
+          !hasLowerEn &&
+          !hasZh &&
+          enCount === 1 &&
+          tokens[idxs[0]].w.length >= 6 &&
+          hasLatinVowel.test(tokens[idxs[0]].w))
+      if (isProse) for (const k of idxs) flags[k] = 1
+    }
+    return flags
+  }
 
   // Local discourse cues change priority, without claiming to parse a sentence.
   function contrastPairs(list, s) {
@@ -962,6 +1024,7 @@ const RhythmicReadingCore = (() => {
   function candidates(p) {
     const { s, tokens } = p,
       choices = []
+    const capsProse = markAllCapsProse(tokens)
     // Suppress unit interiors and repeated anchors inside a compound.
     const guards = (p.groups ??= groups(p)).filter((r) =>
       ['unit', 'hyphen', 'compound', 'term'].includes(r.kind),
@@ -1014,9 +1077,10 @@ const RhythmicReadingCore = (() => {
         (weakIntro.has(t.key) && introVerb.has(tokens[ti + 1]?.key)) ||
         (introVerb.has(t.key) && weakIntro.has(tokens[ti - 1]?.key))
       const weak = !strongLogic && !explicit && (framing || pivot || functionPrior.has(t.key))
+      const allCaps = en && w === w.toUpperCase() && w !== w.toLowerCase()
       if (
         (zh && [...w].length < 2 && !strongLogic) ||
-        (en && ((w.length < 3 && !strongLogic) || (!strongLogic && w === w.toUpperCase())))
+        (en && ((w.length < 3 && !strongLogic) || (!strongLogic && allCaps && !capsProse[ti])))
       )
         continue
       const gs =

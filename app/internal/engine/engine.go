@@ -194,6 +194,7 @@ var (
 	weakIntro     = makeWordSet("报告 调查 数据 研究 研究人员 专家 结果 实验")
 	introVerb     = makeWordSet("显示 表明 指出 发现 认为 证明 说明")
 	softChange    = makeWordSet("约 接近")
+	capsProseStop = makeWordSet("the of and to in is or for as be by at on with not no but any all from that this these those are was were have has had will shall may can do does did if it an its our your their his her we you they into out up over under upon such each more most must only than then when where which while who whom")
 	predicates    = makeWordSet("一样 上升 上市 上映 上演 上阵 下令 下降 不及 不好 不等 不足 中止 丰富 主张 主持 主演 举办 举行 乘搭 了解 交给 产生 享受 享年 介入 介绍 从事 任命 企图 优异 体现 余下 作出 使得 使用 例如 依法 促进 保持 保留 信奉 修建 做出 停止 停留 允许 入侵 入选 公开 关心 兴奋 兴建 具有 决定 减少 出任 出发 出售 出土 出战 出版 出现 出生 出租 出身 击败 分布 分成 分配 划分 列入 创办 创建 创立 创造 利用 到达 制成 前往 办理 加上 加入 加强 加热 加盟 包含 包括 升任 协助 占地 占据 占领 历任 去世 参与 参加 反对 反映 发出 发动 发现 发生 发行 发表 发起 发送 发酵 取代 取得 取消 受伤 受到 变成 叫做 召开 合并 同意 否认 含有 启用 吸引 吸收 呈现 命名 喜欢 回到 回国 回来 在此 坚持 培养 增加 声称 复杂 失去 失败 夺得 如下 如同 如此 始建 存在 安排 安装 完成 定居 实施 实现 实行 宣布 宣称 容纳 察觉 对应 对抗 寻找 导致 尝试 就读 居住 展出 展开 展示 希望 带来 带走 带领 帮助 干燥 并非 幽默 庆祝 庞大 废除 度过 延伸 延长 建成 建立 建造 开始 开展 开放 开设 开辟 引发 引起 强调 当选 录制 形容 形成 得到 得名 得知 怀孕 恢复 感到 成熟 成立 战死 战败 打击 打算 执行 扩展 扩张 扮演 批准 找到 承担 承认 投入 抵达 担任 担心 拍摄 拒绝 招募 拥有 持有 持续 指出 授予 掌握 排列 排行 接受 接收 接替 接管 接触 接近 推出 推动 提供 提出 提到 提升 提高 撤销 播出 播放 支援 收到 收录 收集 改制 改名 改编 攻克 攻入 攻占 放弃 效力 教导 新鲜 无关 无意 无法 明确 显示 更名 更换 最多 有些 有权 杀害 杀死 来到 来往 构成 栖息 欢迎 正确 死亡 死后 比如 毕业 没有 注入 派遣 涉及 深入 游行 潮湿 灭亡 灭绝 爆发 爆炸 狩猎 理解 生下 生存 生长 用作 申请 留下 病逝 登记 相似 相信 相比 相近 看到 着重 知道 研发 确定 确认 禁止 离开 称作 移动 移居 突破 符合 签订 简称 管辖 组成 终止 经营 结婚 结束 给予 继任 继承 继续 维持 缺乏 罕见 考察 考虑 聚集 自称 艰难 获得 落后 落成 行走 表明 表示 表达 覆盖 觉得 解决 解散 认为 讨论 讲述 设有 设立 设置 访问 证明 试图 诞生 说服 调整 象征 负责 购买 赢得 超过 身亡 躲避 转投 转换 轰炸 较多 较小 较少 辞去 辞职 达到 达成 返回 进入 进军 进行 连任 连接 退出 退役 适合 逃往 选出 选择 通往 通车 逝世 造成 遭到 遭遇 避免 采取 采用 针对 镇压 长大 长达 阻止 降低 陷入 隶属 集中 雕刻 靠近 面对 食用 驻守 高达")
 	stopMeasureRe = regexp.MustCompile(`^[这那每一二三四五六七八九十两几][次位辆年座篇条套家项本张个名只台种行份场段章部]$`)
 	singleStopZh  = makeWordSet("一 二 三 四 五 六 七 八 九 十 的 了 也 不 在 于 和 是 或 与 及 对 有 要 让 给 到 由 用 都 被 把 很 从 但 就 还 才 将 向 为 可 只 来 会 能 上 下 中 时 后 前 每 这 那 而 地 得 之")
@@ -1363,10 +1364,87 @@ func splitGraphemes(w string) []string {
 	return out
 }
 
+func hasLatinVowelRune(s string) bool {
+	for _, r := range s {
+		switch r {
+		case 'A', 'E', 'I', 'O', 'U', 'Y', 'a', 'e', 'i', 'o', 'u', 'y':
+			return true
+		}
+	}
+	return false
+}
+
+// markAllCapsProse distinguishes ALL-CAPS English prose/headings (e.g. MIT license, TERMS OF SERVICE)
+// from short technical acronyms (e.g. HTTP, JSON, NASA, API) inside mixed-case or CJK text.
+func markAllCapsProse(tokens []token) []bool {
+	n := len(tokens)
+	flags := make([]bool, n)
+	enCount := 0
+	hasLowerEn := false
+	hasZh := false
+	for i := 0; i < n; i++ {
+		t := tokens[i]
+		if t.zh {
+			hasZh = true
+		}
+		if t.en {
+			enCount++
+			if t.w != strings.ToUpper(t.w) {
+				hasLowerEn = true
+			}
+		}
+	}
+	isAllCaps := func(t token) bool {
+		return t.en && t.kind != "block" && t.w == strings.ToUpper(t.w) && t.w != strings.ToLower(t.w)
+	}
+	for i := 0; i < n; {
+		if !isAllCaps(tokens[i]) {
+			i++
+			continue
+		}
+		var idxs []int
+		hasStop := false
+		hasLongVowel := false
+		vowelWords4 := 0
+		for i < n {
+			t := tokens[i]
+			if isAllCaps(t) {
+				idxs = append(idxs, i)
+				if capsProseStop[t.key] {
+					hasStop = true
+				}
+				rc := utf8.RuneCountInString(t.w)
+				if rc >= 5 && hasLatinVowelRune(t.w) {
+					hasLongVowel = true
+				}
+				if rc >= 4 && hasLatinVowelRune(t.w) {
+					vowelWords4++
+				}
+				i++
+			} else if t.kind == "number" {
+				i++
+			} else {
+				break
+			}
+		}
+		runLen := len(idxs)
+		isProse := (runLen >= 3 && (hasStop || hasLongVowel)) ||
+			(runLen == 2 && ((!hasLowerEn && (hasLongVowel || hasStop)) || (hasLongVowel && vowelWords4 == 2))) ||
+			(runLen == 1 && !hasLowerEn && !hasZh && enCount == 1 && utf8.RuneCountInString(tokens[idxs[0]].w) >= 6 && hasLatinVowelRune(tokens[idxs[0]].w))
+		if isProse {
+			for _, k := range idxs {
+				flags[k] = true
+			}
+		}
+	}
+	return flags
+}
+
 func getCandidates(p *paraState) []candidate {
 	if p.candsReady {
 		return p.candidates
 	}
+	capsProse := markAllCapsProse(p.tokens)
 	allGroups := getGroups(p)
 	guards := make([]groupSpan, 0, len(allGroups))
 	for _, g := range allGroups {
@@ -1439,7 +1517,8 @@ func getCandidates(p *paraState) []candidate {
 		if zh && wLen < 2 && !strongLogic {
 			continue
 		}
-		if en && ((wLen < 3 && !strongLogic) || (!strongLogic && w == strings.ToUpper(w))) {
+		allCaps := en && w == strings.ToUpper(w) && w != strings.ToLower(w)
+		if en && ((wLen < 3 && !strongLogic) || (!strongLogic && allCaps && !capsProse[ti])) {
 			continue
 		}
 

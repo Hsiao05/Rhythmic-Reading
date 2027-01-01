@@ -136,3 +136,39 @@ func TestCore061MetadataTraditionalProtectedAndTerms(t *testing.T) {
 		}
 	}
 }
+
+func TestAllCapsProseVsAcronyms(t *testing.T) {
+	mitUpper := `THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.`
+	mitLower := strings.ToLower(mitUpper)
+
+	upRuns := Prepare(mitUpper).Compose(ComposeOptions{Rapid: true, Density: 2, Columns: 38})[0].Runs
+	loRuns := Prepare(mitLower).Compose(ComposeOptions{Rapid: true, Density: 2, Columns: 38})[0].Runs
+	if len(upRuns) != len(loRuns) {
+		t.Fatalf("ALL-CAPS MIT prose run count mismatch: upper=%d lower=%d", len(upRuns), len(loRuns))
+	}
+	for i := range upRuns {
+		if upRuns[i] != loRuns[i] {
+			t.Fatalf("ALL-CAPS MIT prose run[%d] mismatch: upper=%+v lower=%+v", i, upRuns[i], loRuns[i])
+		}
+	}
+
+	// Short acronyms inside mixed-case or Chinese sentences must remain unemphasized
+	for _, sample := range []string{
+		"The HTTP API uses JSON over TCP.",
+		"使用 HTTP 和 JSON 接口连接 API。",
+		"The NASA NATO summit discussed UNESCO reports.",
+	} {
+		comp := Prepare(sample).Compose(ComposeOptions{Rapid: true, Density: 4, Columns: 38})[0]
+		for _, acr := range []string{"HTTP", "API", "JSON", "TCP", "NASA", "NATO", "UNESCO"} {
+			idx := strings.Index(comp.Text, acr)
+			if idx < 0 {
+				continue
+			}
+			for _, r := range comp.Runs {
+				if r.Strength > 0 && r.Start < idx+len(acr) && r.End > idx {
+					t.Fatalf("acronym %q in %q should stay unemphasized, got run %+v", acr, sample, r)
+				}
+			}
+		}
+	}
+}
